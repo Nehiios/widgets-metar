@@ -108,19 +108,20 @@ async function nearest(kind, loc, n) {
 // Coordonnées et pistes (caps vrais), refait par GitHub le 1er et le 16 du mois.
 // Copie gardée sur l'appareil pour le hors ligne, retéléchargée quand elle a plus de 7 jours.
 const TERRAINS_URL = "https://raw.githubusercontent.com/Nehiios/widgets-metar/main/terrains.json"
+const TERRAINS_V = 2 // 2 : avec la position des pistes ; une copie plus ancienne est retéléchargée
 let terrainsPromise = null
 const getTerrains = () => terrainsPromise || (terrainsPromise = loadTerrains())
 async function loadTerrains() {
   const path = P("terrains_fr.json")
   let saved = null
   try { if (fm.fileExists(path)) saved = JSON.parse(fm.readString(path)) } catch (e) {}
-  if (saved && Date.now() - saved.recu < 7 * 86400000) return saved.terrains
+  if (saved && saved.v === TERRAINS_V && Date.now() - saved.recu < 7 * 86400000) return saved.terrains
   try {
     const req = new Request(TERRAINS_URL)
     req.timeoutInterval = 8
     const { maj, terrains } = await req.loadJSON()
     if (!terrains || !Object.keys(terrains).length) throw new Error("Fichier des terrains illisible")
-    try { fm.writeString(path, JSON.stringify({ recu: Date.now(), maj, terrains })) } catch (e) {}
+    try { fm.writeString(path, JSON.stringify({ v: TERRAINS_V, recu: Date.now(), maj, terrains })) } catch (e) {}
     return terrains
   } catch (e) {
     return saved ? saved.terrains : {} // sans fichier : on passe par la base NOAA
@@ -130,7 +131,6 @@ async function loadTerrains() {
 // Pistes saisies à la main : prioritaires sur le fichier des terrains et la base NOAA
 // Format : "QFU1/QFU2", plusieurs pistes séparées par une virgule, ex. "05L/23R, 05R/23L"
 const RUNWAYS_MANUAL = {
-  LFPM: "10/28",
 }
 
 function parseRunwayIds(list) {
@@ -149,7 +149,7 @@ function parseRunwayIds(list) {
 async function getRunways(icao) {
   if (RUNWAYS_MANUAL[icao]) return parseRunwayIds(RUNWAYS_MANUAL[icao].split(",").map(s => s.trim()))
   const terrain = (await getTerrains())[icao]
-  if (terrain && terrain.pistes.length) return terrain.pistes.map(([name, hdg]) => ({ name, hdg }))
+  if (terrain && terrain.pistes.length) return terrain.pistes.map(([name, hdg, x, y]) => ({ name, hdg, x, y }))
 
   const path = P("runways_cache_v2.json")
   let cache = {}
@@ -596,19 +596,64 @@ function buildWidget(d) {
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]))
 
 const BADGE = { VFR: "#1a7a43", MVFR: "#1f69a6", IFR: "#c0392b", LIFR: "#9426a8", "?": "#66666b" }
+// Plan des pistes à leur vraie place (nord en haut), quand le fichier des terrains donne la position
+// d'au moins deux pistes. La piste retenue est en foncé, les autres en clair. Sinon : null.
+function rwyPlan(m, best) {
+  const pos = m._rwys.filter(e => typeof e.x === "number")   // les deux extrémités d'une piste se suivent
+  if (pos.length < 4 || !pos.some(e => e.name === best)) return null
+  const xs = pos.map(e => e.x), ys = pos.map(e => e.y)
+  const cx = (Math.min(...xs) + Math.max(...xs)) / 2, cy = (Math.min(...ys) + Math.max(...ys)) / 2
+  const k = 23 / Math.max(...pos.map(e => Math.hypot(e.x - cx, e.y - cy)))
+  const pts = pos.map(e => ({ name: e.name, x: (e.x - cx) * k, y: (cy - e.y) * k }))
+  const pairs = []
+  for (let i = 0; i < pts.length; i += 2) pairs.push([pts[i], pts[i + 1]])
+  const isBest = p => p.some(e => e.name === best)
+  pairs.sort((p, q) => isBest(p) - isBest(q))                // la piste retenue passe au-dessus
+  const seg = ([a, b], w, c, extra = "") => `<line x1="${a.x.toFixed(1)}" y1="${a.y.toFixed(1)}" x2="${b.x.toFixed(1)}" y2="${b.y.toFixed(1)}" stroke="${c}" stroke-width="${w}"${extra}/>`
+  const strips = pairs.map(p => isBest(p)
+    ? seg(p, 8, "var(--card)") + seg(p, 6, "var(--rwy)") + seg(p, 0.9, "#fff", ' stroke-dasharray="3 2.5"')
+    : seg(p, 5, "var(--card)") + seg(p, 3.5, "var(--rwy2)")).join("")
+
+  // Numéros au bout des pistes, ou à côté du bout si la place est prise (autre piste, numéro, flèche).
+  // Sans place libre, celui d'une piste non retenue est omis.
+  const wa = m.wdir * Math.PI / 180
+  const boxes = [{ x: 43 * Math.sin(wa), y: -43 * Math.cos(wa), w: 4, h: 4 }]
+  const dots = pairs.flatMap(([a, b]) => Array.from({ length: 41 }, (_, i) => ({ a, x: a.x + (b.x - a.x) * i / 40, y: a.y + (b.y - a.y) * i / 40 })))
+  const free = (b, own) => !boxes.some(q => Math.abs(q.x - b.x) < q.w + b.w + 1 && Math.abs(q.y - b.y) < q.h + b.h + 1)
+    && !dots.some(q => q.a !== own && Math.abs(q.x - b.x) < b.w + 1.5 && Math.abs(q.y - b.y) < b.h + 1.5)
+  const labels = pairs.slice().reverse().map(p => p.map((e, i) => {
+    const o = p[1 - i], on = isBest(p), d = Math.hypot(e.x - o.x, e.y - o.y) || 1
+    const ux = (e.x - o.x) / d, uy = (e.y - o.y) / d
+    const fs = on ? 9 : 7.5, w = e.name.length * fs * 0.31, h = fs * 0.38
+    const spot = (vx, vy, back, off) => {
+      const gap = off + Math.min(w / (Math.abs(vx) || 1e-6), h / (Math.abs(vy) || 1e-6))
+      return { x: e.x - ux * back + vx * gap, y: e.y - uy * back + vy * gap, w, h }
+    }
+    const spots = [spot(ux, uy, 0, 2), spot(-uy, ux, 4, 4), spot(uy, -ux, 4, 4)]
+    const b = spots.find((s, n) => free(s, n ? null : p[0])) || (on ? spots[0] : null)
+    if (!b) return ""
+    boxes.push(b)
+    return `<text x="${b.x.toFixed(1)}" y="${(b.y + h).toFixed(1)}" text-anchor="middle" font-size="${fs}" font-weight="${e.name === best ? 800 : 600}" fill="var(${e.name === best ? "--fg" : "--sub"})" stroke="var(--card)" stroke-width="2" paint-order="stroke">${e.name}</text>`
+  }).join("")).join("")
+  return strips + labels
+}
+
 function rwySVG(m) {
   const x = crosswind(m)
   if (!x || x.calm || x.vrb) return ""
   const hdg = (m._rwys.find(e => e.name === x.rwy) || {}).hdg
   const a = parseInt(x.rwy), b = (a + 17) % 36 + 1, two = v => String(v).padStart(2, "0")
   // orienté nord en haut ; la flèche montre d'où vient le vent
-  return `<svg class="rw" viewBox="-50 -50 100 100" role="img" aria-label="Piste ${x.rwy}, vent du ${m.wdir}°">
-    <circle r="47" fill="none" stroke="var(--line)"/><line y1="-47" y2="-41" stroke="var(--sub)" stroke-width="1.5"/>
-    <g transform="rotate(${hdg})"><rect x="-6" y="-23" width="12" height="46" rx="1" fill="var(--rwy)"/>
+  const plan = rwyPlan(m, x.rwy)
+  const strips = plan || `<g transform="rotate(${hdg})"><rect x="-6" y="-23" width="12" height="46" rx="1" fill="var(--rwy)"/>
       <line y1="-10" y2="10" stroke="#fff" stroke-width="1.2" stroke-dasharray="4 3"/>
       <text y="20.5" text-anchor="middle" font-size="7.5" font-weight="700" fill="#fff">${two(a)}</text>
-      <text y="20.5" text-anchor="middle" font-size="7.5" font-weight="700" fill="#fff" transform="rotate(180)">${two(b)}</text></g>
-    <g transform="rotate(${m.wdir})"><path d="M0 -47V-29M-6 -35L0 -28L6 -35" fill="none" stroke="var(--card)" stroke-width="6"/><path d="M0 -47V-29M-6 -35L0 -28L6 -35" fill="none" stroke="var(--wind)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></g></svg>`
+      <text y="20.5" text-anchor="middle" font-size="7.5" font-weight="700" fill="#fff" transform="rotate(180)">${two(b)}</text></g>`
+  const arrow = plan ? "M0 -48V-39.5M-4.5 -43.5L0 -39L4.5 -43.5" : "M0 -47V-29M-6 -35L0 -28L6 -35"
+  return `<svg class="rw" viewBox="-50 -50 100 100" role="img" aria-label="Piste ${x.rwy}, vent du ${m.wdir}°">
+    <circle r="47" fill="none" stroke="var(--line)"/><line y1="-47" y2="-41" stroke="var(--sub)" stroke-width="1.5"/>
+    ${strips}
+    <g transform="rotate(${m.wdir})"><path d="${arrow}" fill="none" stroke="var(--card)" stroke-width="${plan ? 4.5 : 6}"/><path d="${arrow}" fill="none" stroke="var(--wind)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></g></svg>`
 }
 
 function metarCard(m, place, age, chart) {
@@ -654,9 +699,9 @@ function buildHTML(d) {
     .dec{margin-top:6px;font-size:13px}
     pre{white-space:pre-wrap;font:13px ui-monospace,Menlo,monospace;margin:8px 0 0;line-height:1.45}
     .stale{color:#e67e22;font-size:12px;margin:0 4px}
-    :root{--line:#d5dae1;--rwy:#4a5361;--wind:#d35400;--cMVFR:#1f69a6;--cIFR:#c0392b;--cLIFR:#9426a8}
+    :root{--line:#d5dae1;--rwy:#4a5361;--rwy2:#b4bbc6;--wind:#d35400;--cMVFR:#1f69a6;--cIFR:#c0392b;--cLIFR:#9426a8}
     .nt{opacity:.13}
-    @media(prefers-color-scheme:dark){:root{--line:#3a414b;--rwy:#5d6776;--wind:#ff9d4d;--cMVFR:#6db8f2;--cIFR:#ff8a7a;--cLIFR:#e08cf0}.nt{opacity:.42}}
+    @media(prefers-color-scheme:dark){:root{--line:#3a414b;--rwy:#5d6776;--rwy2:#48515d;--wind:#ff9d4d;--cMVFR:#6db8f2;--cIFR:#ff8a7a;--cLIFR:#e08cf0}.nt{opacity:.42}}
     h2{font-size:17px;letter-spacing:0;color:var(--fg)}
     .card{padding:14px}
     .h b{font-size:24px;letter-spacing:-.01em}
