@@ -1,0 +1,46 @@
+name: Fichier des terrains
+
+on:
+  schedule:
+    - cron: "17 4 1,16 * *" # le 1er et le 16 du mois, vers 5 h ou 6 h en France
+  workflow_dispatch: # bouton « Run workflow »
+  push:
+    branches: [main]
+    paths: [outils/generer_terrains.py, .github/workflows/terrains.yml]
+  pull_request:
+    paths: [outils/generer_terrains.py, .github/workflows/terrains.yml]
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency: terrains-${{ github.ref }}
+
+jobs:
+  terrains:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Refaire le fichier
+        run: python3 outils/generer_terrains.py
+
+      - name: Enregistrer le fichier
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add terrains.json
+          git diff --cached --quiet && exit 0
+          git commit -m "Met à jour le fichier des terrains"
+          git pull --rebase origin main
+          git push
+
+      # GitHub coupe les tâches programmées après 60 jours sans activité :
+      # réactiver la tâche à chaque passage remet ce compteur à zéro.
+      - name: Garder la tâche active
+        if: always() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/terrains.yml/enable"

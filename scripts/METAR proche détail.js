@@ -1,0 +1,1080 @@
+// Variables used by Scriptable.
+// These must be at the very top of the file. Do not edit.
+// icon-color: teal; icon-glyph: sf:wand.and.stars;
+// Variables used by Scriptable.
+// icon-color: deep-blue; icon-glyph: plane;
+//
+// Widget METAR + TAF – stations les plus proches de ta position
+// (le METAR et le TAF peuvent venir de deux terrains différents)
+// Source : aviationweather.gov (NOAA), aucune clé API nécessaire.
+//
+// Widget (pensé pour le format moyen) : METAR le plus proche
+//   + vent de face / travers sur la meilleure piste
+//   + frise 12 h du TAF le plus proche
+// Toucher le widget : vue défilante des 3 METAR et 3 TAF les plus proches
+
+const REFRESH_MIN = 5   // iOS décide en dernier ressort (souvent 5 à 15 min)
+const LIST_N = 3        // nombre de stations dans la vue détaillée
+const FRISE_H = 12      // nombre d'heures de la frise TAF
+const CEIL_H = 12       // nombre d'heures du graphique de plafond du TAF
+
+const HEX = { VFR: "#2ecc71", MVFR: "#3498db", IFR: "#e74c3c", LIFR: "#c039d6", "?": "#8e8e93" }
+const COLORS = Object.fromEntries(Object.entries(HEX).map(([k, v]) => [k, new Color(v)]))
+const CAT_RANK = { "?": -1, VFR: 0, MVFR: 1, IFR: 2, LIFR: 3 }
+const BG = Color.dynamic(new Color("#f4f6f9"), new Color("#15181d"))
+const FG = Color.dynamic(new Color("#111111"), new Color("#f2f2f2"))
+const SUB = Color.dynamic(new Color("#5c6370"), new Color("#9aa0a8"))
+const EMPTY = Color.dynamic(new Color("#dfe3e8"), new Color("#2a2f37"))
+
+const fm = FileManager.local()
+const dir = fm.documentsDirectory()
+const P = name => fm.joinPath(dir, name)
+
+// ---------- Réseau / position ----------
+let LOC_STATE = "?"   // "ok" : position fraîche, "saved" : dernière position connue, "none" : aucune
+let LOC_ERR = ""
+async function getLocation() {
+  try {
+    Location.setAccuracyToThreeKilometers()
+    const loc = await Location.current()
+    try { fm.writeString(P("metar_last_location.json"), JSON.stringify(loc)) } catch (e) {}
+    LOC_STATE = "ok"
+    return loc
+  } catch (e) {
+    LOC_ERR = String((e && e.message) || e)
+    if (fm.fileExists(P("metar_last_location.json"))) { LOC_STATE = "saved"; return JSON.parse(fm.readString(P("metar_last_location.json"))) }
+    LOC_STATE = "none"
+    throw new Error("Position indisponible")
+  }
+}
+// Raison affichée quand les données viennent du cache
+function failReason(e) {
+  const msg = String((e && e.message) || e).slice(0, 70)
+  return { reason: LOC_STATE === "none" ? "position" : "réseau", err: LOC_STATE === "none" ? (LOC_ERR || msg).slice(0, 70) : msg }
+}
+const staleLabel = d => d.reason === "position" ? "position indisponible" : d.reason === "réseau" ? "réseau / NOAA indisponible" : "hors ligne"
+
+function distKm(lat1, lon1, lat2, lon2) {
+  const R = 6371, r = Math.PI / 180
+  const dLat = (lat2 - lat1) * r, dLon = (lon2 - lon1) * r
+  const a = Math.sin(dLat / 2) ** 2 + Math.cos(lat1 * r) * Math.cos(lat2 * r) * Math.sin(dLon / 2) ** 2
+  return 2 * R * Math.asin(Math.sqrt(a))
+}
+
+// La NOAA répond « 204 sans contenu » (corps vide) quand aucune station ne correspond :
+// ce n'est pas une erreur réseau, on renvoie simplement une liste vide.
+async function loadJSON(url) {
+  const req = new Request(url)
+  req.timeoutInterval = 20
+  const body = await req.loadString()
+  const code = req.response && req.response.statusCode
+  if (code >= 400) throw new Error("HTTP " + code)
+  if (!body || !body.trim()) return []
+  try {
+    const data = JSON.parse(body)
+    return Array.isArray(data) ? data : []
+  } catch (e) {
+    throw new Error("Réponse NOAA illisible")
+  }
+}
+
+// N stations les plus proches (dernier bulletin de chacune), triées par distance.
+// La NOAA cherche dans un rectangle : on ne valide que les stations situées dans le plus grand cercle
+// qui y tient, sinon une station placée dans un coin pourrait passer devant une plus proche, hors du rectangle.
+async function nearest(kind, loc, n) {
+  const rawKey = kind === "metar" ? "rawOb" : "rawTAF"
+  const extra = kind === "metar" ? "&hours=3" : ""
+  for (const d of [0.5, 1, 2, 4]) {
+    const bbox = [loc.latitude - d, loc.longitude - d * 1.5, loc.latitude + d, loc.longitude + d * 1.5]
+      .map(x => x.toFixed(3)).join(",")
+    const data = await loadJSON(`https://aviationweather.gov/api/data/${kind}?bbox=${bbox}&format=json${extra}`)
+    const valid = data.filter(x => typeof x.lat === "number" && typeof x.lon === "number" && x[rawKey])
+    if (!valid.length) continue
+
+    const byStation = {}
+    for (const x of valid) {
+      const t = kind === "metar" ? (x.obsTime || 0) : Date.parse(x.issueTime || 0) || 0
+      x._t = t
+      if (!byStation[x.icaoId] || t > byStation[x.icaoId]._t) byStation[x.icaoId] = x
+    }
+    const list = Object.values(byStation)
+    list.forEach(x => x._d = distKm(loc.latitude, loc.longitude, x.lat, x.lon))
+    list.sort((a, b) => a._d - b._d)
+    if (d === 4) return list.slice(0, n)
+    const r = Math.PI / 180
+    const radius = 6371 * Math.min(d * r, Math.asin(Math.cos(loc.latitude * r) * Math.sin(d * 1.5 * r)))
+    const inside = list.filter(x => x._d <= radius)
+    if (inside.length >= n) return inside.slice(0, n)
+  }
+  return []
+}
+
+// ---------- Fichier des terrains français ----------
+// Coordonnées et pistes (caps vrais), refait par GitHub le 1er et le 16 du mois.
+// Copie gardée sur l'appareil pour le hors ligne, retéléchargée quand elle a plus de 7 jours.
+const TERRAINS_URL = "https://raw.githubusercontent.com/Nehiios/widgets-metar/main/terrains.json"
+let terrainsPromise = null
+const getTerrains = () => terrainsPromise || (terrainsPromise = loadTerrains())
+async function loadTerrains() {
+  const path = P("terrains_fr.json")
+  let saved = null
+  try { if (fm.fileExists(path)) saved = JSON.parse(fm.readString(path)) } catch (e) {}
+  if (saved && Date.now() - saved.recu < 7 * 86400000) return saved.terrains
+  try {
+    const req = new Request(TERRAINS_URL)
+    req.timeoutInterval = 8
+    const { maj, terrains } = await req.loadJSON()
+    if (!terrains || !Object.keys(terrains).length) throw new Error("Fichier des terrains illisible")
+    try { fm.writeString(path, JSON.stringify({ recu: Date.now(), maj, terrains })) } catch (e) {}
+    return terrains
+  } catch (e) {
+    return saved ? saved.terrains : {} // sans fichier : on passe par la base NOAA
+  }
+}
+
+// Pistes saisies à la main : prioritaires sur le fichier des terrains et la base NOAA
+// Format : "QFU1/QFU2", plusieurs pistes séparées par une virgule, ex. "05L/23R, 05R/23L"
+const RUNWAYS_MANUAL = {
+  LFPM: "10/28",
+}
+
+function parseRunwayIds(list) {
+  const ends = []
+  for (const id of list) {
+    if (/^H/i.test(id)) continue // hélistations
+    for (const part of id.split("/")) {
+      const num = parseInt(part)
+      if (!isNaN(num) && num >= 1 && num <= 36) ends.push({ name: part.trim(), hdg: num * 10 })
+    }
+  }
+  return ends
+}
+
+// Pistes d'un terrain (mises en cache : ça ne change quasiment jamais)
+async function getRunways(icao) {
+  if (RUNWAYS_MANUAL[icao]) return parseRunwayIds(RUNWAYS_MANUAL[icao].split(",").map(s => s.trim()))
+  const terrain = (await getTerrains())[icao]
+  if (terrain && terrain.pistes.length) return terrain.pistes.map(([name, hdg]) => ({ name, hdg }))
+
+  const path = P("runways_cache_v2.json")
+  let cache = {}
+  try { if (fm.fileExists(path)) cache = JSON.parse(fm.readString(path)) } catch (e) {}
+  if (cache[icao] && cache[icao].length) return cache[icao]
+  try {
+    const req = new Request(`https://aviationweather.gov/api/data/airport?ids=${icao}&format=json`)
+    req.timeoutInterval = 20
+    const data = await req.loadJSON()
+    // la réponse peut être un tableau, un objet seul ou du GeoJSON
+    const ap = Array.isArray(data) ? data[0]
+      : data && data.features ? (data.features[0] || {}).properties
+      : data
+    const rwys = (ap && ap.runways) || []
+    const ends = parseRunwayIds(rwys.map(r => String(typeof r === "string" ? r : r.id || "")))
+    if (ends.length) {
+      cache[icao] = ends
+      try { fm.writeString(path, JSON.stringify(cache)) } catch (e) {}
+    }
+    return ends
+  } catch (e) {
+    return []
+  }
+}
+
+// Historique des METAR sur HIST_H heures (vue détaillée uniquement)
+const HIST_H = 6
+async function attachHistory(metars) {
+  if (!metars.length) return
+  const conv = data => data.filter(x => x.obsTime).sort((a, b) => a.obsTime - b.obsTime)
+    .map(x => {
+      const cavok = (x.rawOb || "").includes("CAVOK")
+      const v = visSM(x)
+      const vis = cavok || String(x.visib).includes("+") ? 10 : v === null ? null : Math.min(10, v * 1.609)
+      const c = ceilingFt(x)
+      return { t: x.obsTime, vis, ceil: c === null ? 5000 : Math.min(5000, c), noCeil: c === null || c > 5000, unk: noCloudData(x) }
+    })
+  await Promise.all(metars.map(async m => {
+    m._hist = []
+    const urls = [
+      `https://aviationweather.gov/api/data/metar?ids=${m.icaoId}&format=json&hours=${HIST_H + 1}`,
+      // requête de secours par zone (même mécanisme que la recherche de la station)
+      `https://aviationweather.gov/api/data/metar?bbox=${[m.lat - 0.1, m.lon - 0.15, m.lat + 0.1, m.lon + 0.15].map(x => x.toFixed(3)).join(",")}&format=json&hours=${HIST_H + 1}`
+    ]
+    const byT = new Map()
+    const add = arr => arr.forEach(h => byT.set(h.t, h))
+    add(conv([m])) // le bulletin affiché fait toujours partie de l'historique
+    const complete = () => byT.size >= 3 && Math.max(...byT.keys()) >= m.obsTime && fresh()
+    // un historique est jugé complet s'il contient assez de relevés réguliers jusqu'au dernier bulletin
+    const fresh = () => {
+      const ts = [...byT.keys()].sort((a, b) => a - b)
+      return ts.length >= 3 && ts.every((t, i) => i === 0 || t - ts[i - 1] <= 3900)
+    }
+    for (const u of urls) {
+      try {
+        const data = await loadJSON(u)
+        add(conv(data.filter(x => x.icaoId === m.icaoId)))
+      } catch (e) {}
+      if (complete()) break
+    }
+    m._hist = [...byT.values()].sort((a, b) => a.t - b.t)
+  }))
+}
+
+async function getData() {
+  const cache = P("metar_taf_nearest.json")
+  try {
+    const loc = await getLocation()
+    const [metars, tafs] = await Promise.all([nearest("metar", loc, LIST_N), nearest("taf", loc, LIST_N)])
+    await Promise.all(metars.map(async m => { m._rwys = await getRunways(m.icaoId) }))
+    if (!config.runsInWidget) await attachHistory(metars)
+    const data = { metars, tafs, ts: Date.now() }
+    try { fm.writeString(cache, JSON.stringify(data)) } catch (e) {}
+    return { ...data, stale: false }
+  } catch (e) {
+    const f = failReason(e)
+    if (fm.fileExists(cache)) return { ...JSON.parse(fm.readString(cache)), stale: true, ...f }
+    return { metars: [], tafs: [], stale: true, ...f }
+  }
+}
+
+// ---------- Décodage METAR ----------
+function ceilingFt(x) {
+  const bases = (x.clouds || []).filter(c => ["BKN", "OVC", "OVX", "VV"].includes(c.cover))
+    .map(c => c.base).filter(b => typeof b === "number")
+  if (x.vertVis) bases.push(x.vertVis * 100)
+  return bases.length ? Math.min(...bases) : null
+}
+function visSM(x) {
+  if (x.visib === undefined || x.visib === null) return null
+  const v = parseFloat(String(x.visib).replace("+", ""))
+  return isNaN(v) ? null : v
+}
+function catFrom(c, v) {
+  if (c === null && v === null) return "?"
+  const cc = c === null ? 99999 : c, vv = v === null ? 99 : v
+  if (cc < 500 || vv < 1) return "LIFR"
+  if (cc < 1000 || vv < 3) return "IFR"
+  if (cc <= 3000 || vv <= 5) return "MVFR"
+  return "VFR"
+}
+function flightCat(m) { return m.fltCat || catFrom(ceilingFt(m), visSM(m)) }
+
+function windText(m) {
+  if (m.wspd === 0) return "Calme"
+  if (typeof m.wspd !== "number") return "Non mesuré" // « /////KT »
+  const d = m.wdir === "VRB" ? "VRB" : typeof m.wdir === "number" ? String(m.wdir).padStart(3, "0") + "°" : "Dir. ?"
+  return `${d} ${m.wspd} kt` + (m.wgst ? ` G${m.wgst}` : "")
+}
+function visText(m) {
+  if (String(m.visib).includes("+") || (m.rawOb || "").includes("CAVOK")) return "≥ 10 km"
+  const v = visSM(m)
+  if (v === null) return "–"
+  const k = v * 1.609
+  return k >= 10 ? "≥ 10 km" : `${k.toFixed(1)} km`
+}
+// « ////// » : la station ne mesure pas les nuages, on ne peut donc pas conclure « pas de plafond »
+// (idem avec « //////CB », « //////TCU » et « VV/// », ciel invisible sans visibilité verticale mesurée)
+const obsPart = m => (m.rawOb || "").split(/\s(?:TEMPO|BECMG|RMK)\b/)[0] // sans la tendance ni les remarques
+function skyHidden(m) { return ceilingFt(m) === null && /\sVV\/{3}(\s|$)/.test(obsPart(m)) }
+function noCloudData(m) {
+  if (skyHidden(m)) return true
+  return !(m.clouds || []).some(c => c.cover && c.cover[0] !== "/") && !m.vertVis && /\s\/{6}(CB|TCU|\/{3})?(\s|$)/.test(obsPart(m))
+}
+function cloudText(m) {
+  if (skyHidden(m)) return "Ciel invisible"
+  if (noCloudData(m)) {
+    const conv = /\s\/{6}(CB|TCU)(\s|$)/.exec(obsPart(m))
+    return "Nuages non mesurés" + (conv ? " · " + conv[1] : "")
+  }
+  if ((m.rawOb || "").includes("CAVOK")) return "CAVOK"
+  const cl = m.clouds || []
+  if (!cl.length) return "Pas de nuage"
+  return cl.slice(0, 3).map(c => c.base ? `${c.cover} ${c.base}` : c.cover).join(" · ")
+}
+function ceilText(m) {
+  const c = ceilingFt(m)
+  return c === null ? "pas de plafond" : `plafond ${c} ft`
+}
+function ageMin(m) {
+  const t = m.obsTime ? m.obsTime * 1000 : Date.parse(m.reportTime)
+  return Math.round((Date.now() - t) / 60000)
+}
+function zulu(d) {
+  return String(d.getUTCHours()).padStart(2, "0") + String(d.getUTCMinutes()).padStart(2, "0") + "Z"
+}
+function obsTimeLocal(m) {
+  const t = m.obsTime ? new Date(m.obsTime * 1000) : new Date(m.reportTime)
+  const df = new DateFormatter()
+  df.dateFormat = "HH:mm"
+  return `${zulu(t)} (${df.string(t)} loc.)`
+}
+function shortName(x) { return (x.name || "").split(",")[0] }
+// Altitude du terrain (l'API la donne en mètres) affichée en pieds
+function elevFt(x) { return typeof x.elev === "number" ? Math.round(x.elev * 3.28084) + " ft" : "" }
+function nameElev(x) { return [shortName(x), elevFt(x)].filter(Boolean).join(" · ") }
+
+// ---------- Vent de face / travers ----------
+// Choisit l'extrémité de piste la plus favorable (face ≥ 0, travers minimal)
+function crosswind(m) {
+  const ends = m._rwys || []
+  if (!ends.length) return null
+  if (m.wspd === 0) return { calm: true }
+  if (typeof m.wspd !== "number") return null                        // vent non mesuré : aucun calcul
+  if (m.wdir !== "VRB" && typeof m.wdir !== "number") return null    // direction non mesurée
+  if (m.wdir === "VRB") return { vrb: true, spd: m.wspd, gst: m.wgst }
+  const r = Math.PI / 180
+  const opts = ends.map(e => {
+    const a = (m.wdir - e.hdg) * r
+    return {
+      rwy: e.name,
+      head: m.wspd * Math.cos(a),
+      cross: m.wspd * Math.sin(a),          // > 0 : vent venant de la droite
+      gcross: m.wgst ? m.wgst * Math.abs(Math.sin(a)) : null,
+    }
+  })
+  opts.sort((a, b) => (b.head >= 0) - (a.head >= 0) || Math.abs(a.cross) - Math.abs(b.cross) || b.head - a.head)
+  return opts[0]
+}
+
+function xwindText(m, short = false) {
+  const x = crosswind(m)
+  if (!x) return null
+  if (x.calm) return "🛬 Vent calme"
+  if (x.vrb) return `🛬 Vent variable ${x.spd} kt${x.gst ? " G" + x.gst : ""}`
+  const head = Math.round(x.head), cross = Math.round(Math.abs(x.cross))
+  const side = cross === 0 ? "" : x.cross > 0 ? " droite" : " gauche"
+  const g = x.gcross ? ` · raf. ${Math.round(x.gcross)}` : ""
+  const hw = head >= 0 ? `face ${head}` : `arrière ${-head}`
+  return short
+    ? `🛬 ${x.rwy} · ${hw} · trav. ${cross} kt${g}`
+    : `🛬 Piste ${x.rwy} · ${hw} kt · travers ${cross} kt${side ? " de" + side : ""}${g ? g + " kt" : ""}`
+}
+
+// ---------- Décodage TAF ----------
+function tafLines(t) {
+  return (t.rawTAF || "")
+    .replace(/\s+(BECMG|TEMPO|FM\d{6}|PROB\d{2}(?:\s+TEMPO)?)/g, "\n$1")
+    .replace(/\n(PROB\d{2})\n(TEMPO)/g, "\n$1 $2")
+}
+function tafValidity(t) {
+  const f = typeof t.validTimeFrom === "number" ? new Date(t.validTimeFrom * 1000) : null
+  const to = typeof t.validTimeTo === "number" ? new Date(t.validTimeTo * 1000) : null
+  const iss = t.issueTime ? new Date(t.issueTime) : null
+  const dd = d => String(d.getUTCDate()).padStart(2, "0") + "/" + String(d.getUTCHours()).padStart(2, "0") + "Z"
+  let s = ""
+  if (iss && !isNaN(iss)) {
+    const min = Math.max(0, Math.round((Date.now() - iss.getTime()) / 60000))
+    const h = Math.floor(min / 60), mm = min % 60
+    s = min < 60 ? `il y a ${min} min` : `il y a ${h}h${mm ? String(mm).padStart(2, "0") : ""}`
+  }
+  if (f && to) s += `${s ? " · " : ""}${dd(f)}→${dd(to)}`
+  return s
+}
+
+// Visibilité verticale d'une période de TAF, en centaines de pieds comme dans les METAR (la NOAA la donne ici en pieds).
+// La NOAA la recopie parfois sur les périodes suivantes : on l'ignore quand la période annonce de vrais nuages.
+function tafVV(f) {
+  if (!f.vertVis) return null
+  const cl = (f.clouds || []).filter(c => c.cover)
+  return !cl.length || cl.some(c => ["OVX", "VV"].includes(c.cover)) ? f.vertVis / 100 : null
+}
+
+// Applique les champs définis d'une période sur un état météo
+function merge(state, f) {
+  const s = { ...state }
+  if (f.visib !== undefined && f.visib !== null) s.visib = f.visib
+  if (Array.isArray(f.clouds) && f.clouds.length) {
+    const clear = f.clouds.some(c => ["SKC", "CLR", "NSC", "NCD", "CAVOK"].includes(c.cover))
+    s.clouds = clear ? [] : f.clouds
+    s.vertVis = null // de nouveaux nuages remplacent un ciel invisible (VV)
+  }
+  const vv = tafVV(f)
+  if (vv) s.vertVis = vv
+  return s
+}
+function stateCat(s) {
+  if (s.visib === undefined && !s.clouds) return "?"
+  return catFrom(ceilingFt(s), visSM(s))
+}
+
+// Catégorie prévue heure par heure : { base, tempo } pour chacune des FRISE_H heures
+// Fin de la transition d'un BECMG : champ timeBec de la NOAA (timeTo, lui, court jusqu'au groupe suivant)
+function becEnd(f) {
+  let end = f.timeBec
+  if (typeof end === "string") end = Date.parse(end) / 1000
+  if (!(typeof end === "number" && end >= f.timeFrom)) end = Math.min(f.timeTo || f.timeFrom, f.timeFrom + 7200)
+  return end
+}
+
+function tafTimeline(t) {
+  const fc = (t.fcsts || []).slice().sort((a, b) => a.timeFrom - b.timeFrom)
+  const start = new Date(); start.setMinutes(0, 0, 0)
+  const out = []
+  for (let i = 0; i < FRISE_H; i++) {
+    const hStart = start.getTime() / 1000 + i * 3600
+    const mid = hStart + 1800
+    if ((t.validTimeFrom && mid < t.validTimeFrom) || (t.validTimeTo && mid > t.validTimeTo) || !fc.length) {
+      out.push({ time: new Date(hStart * 1000), base: "?", tempo: null })
+      continue
+    }
+    // État de base : période initiale + FM + BECMG.
+    // Règle de préparation de vol : un BECMG qui dégrade compte dès son début,
+    // un BECMG qui améliore ne compte qu'à sa fin.
+    let st = {}
+    for (const f of fc) {
+      const ch = f.fcstChange
+      if (ch === "TEMPO" || ch === "PROB") continue
+      if (ch === "BECMG") {
+        const after = merge(st, f)
+        const worse = CAT_RANK[stateCat(after)] > CAT_RANK[stateCat(st)]
+        if ((worse ? f.timeFrom : becEnd(f)) <= mid) st = after
+      } else if (f.timeFrom <= mid) {
+        st = merge({}, f)
+      }
+    }
+    const base = stateCat(st)
+    // TEMPO / PROB actifs à cette heure : on garde le pire
+    let tempo = null
+    for (const f of fc) {
+      const ch = f.fcstChange
+      if ((ch === "TEMPO" || ch === "PROB" || f.probability) && ch !== "FM" && ch !== "BECMG" &&
+          f.timeFrom <= mid && mid < f.timeTo) {
+        const c = stateCat(merge(st, f))
+        if (CAT_RANK[c] > CAT_RANK[base] && (!tempo || CAT_RANK[c] > CAT_RANK[tempo])) tempo = c
+      }
+    }
+    out.push({ time: new Date(hStart * 1000), base, tempo })
+  }
+  return out
+}
+
+// ---------- Jour aéronautique / brouillard ----------
+// Lever et coucher du soleil (algorithme standard, précision ~1 min) pour le jour UTC de `date`
+function sunTimes(date, lat, lon) {
+  const r = Math.PI / 180
+  const n = Math.floor(date.getTime() / 86400000) + 2440588 - 2451545 // midi du jour UTC de `date`, quelle que soit l'heure
+  const Js = n - lon / 360
+  const M = (357.5291 + 0.98560028 * Js) % 360
+  const C = 1.9148 * Math.sin(M * r) + 0.02 * Math.sin(2 * M * r) + 0.0003 * Math.sin(3 * M * r)
+  const lam = (M + C + 180 + 102.9372) % 360
+  const Jt = 2451545.0 + Js + 0.0053 * Math.sin(M * r) - 0.0069 * Math.sin(2 * lam * r)
+  const dec = Math.asin(Math.sin(lam * r) * Math.sin(23.4397 * r))
+  const cosW = (Math.sin(-0.833 * r) - Math.sin(lat * r) * Math.sin(dec)) / (Math.cos(lat * r) * Math.cos(dec))
+  if (cosW < -1 || cosW > 1) return null // soleil de minuit / nuit polaire
+  const w0 = Math.acos(cosW) / r
+  const toDate = J => new Date((J - 2440587.5) * 86400000)
+  return { rise: toDate(Jt - w0 / 360), set: toDate(Jt + w0 / 360) }
+}
+
+// Jour aéronautique (France) : lever − 30 min → coucher + 30 min
+function aeroDay(lat, lon) {
+  const now = new Date()
+  const today = sunTimes(now, lat, lon)
+  if (!today) return null
+  const start = new Date(today.rise.getTime() - 30 * 60000)
+  const end = new Date(today.set.getTime() + 30 * 60000)
+  if (now < start) return { kind: "start", time: start }
+  if (now < end) return { kind: "end", time: end }
+  const tmr = sunTimes(new Date(now.getTime() + 86400000), lat, lon)
+  return tmr ? { kind: "start", time: new Date(tmr.rise.getTime() - 30 * 60000) } : null
+}
+
+// Plages de nuit (hors jour aéronautique) entre deux instants, en secondes epoch
+function nightRanges(lat, lon, from, to) {
+  if (typeof lat !== "number" || typeof lon !== "number") return []
+  const days = []
+  for (let k = -1; k <= 2; k++) {
+    const d = new Date((Math.floor(from / 86400) + k) * 86400000 + 43200000) // midi UTC
+    const st = sunTimes(d, lat, lon)
+    if (st) days.push([st.rise.getTime() / 1000 - 1800, st.set.getTime() / 1000 + 1800])
+  }
+  days.sort((a, b) => a[0] - b[0])
+  const out = []
+  let cur = from
+  for (const [a, b] of days) {
+    if (b <= cur) continue
+    if (a > cur) out.push([cur, Math.min(a, to)])
+    cur = Math.max(cur, b)
+    if (cur >= to) break
+  }
+  if (cur < to) out.push([cur, to])
+  return out.filter(r => r[1] > r[0])
+}
+const inRanges = (ranges, ts) => ranges.some(([a, b]) => ts >= a && ts < b)
+
+// « 🌇 17h24 » (fin du jour aéronautique) ou « 🌅 08h00 » (début du suivant)
+function aeroText(x) {
+  if (typeof x.lat !== "number" || typeof x.lon !== "number") return ""
+  const a = aeroDay(x.lat, x.lon)
+  if (!a) return ""
+  const df = new DateFormatter()
+  df.dateFormat = "HH'h'mm"
+  return `${a.kind === "end" ? "🌇" : "🌅"} ${df.string(a.time)}`
+}
+
+// Alerte brouillard dans le détail METAR : seulement si l'écart est de 2 °C ou moins
+function fogTag(m) {
+  if (typeof m.temp !== "number" || typeof m.dewp !== "number") return ""
+  const spread = Math.round(m.temp - m.dewp)
+  return spread <= 2 ? ` · <b style="color:#e67e22">🌫 écart ${spread}°</b>` : ""
+}
+
+function cornerInfo(m) {
+  // Alerte brouillard : écart température / point de rosée ≤ 2 °C
+  if (typeof m.temp === "number" && typeof m.dewp === "number") {
+    const spread = Math.round(m.temp - m.dewp)
+    if (spread <= 2) return { text: `🌫 écart ${spread}°`, color: new Color("#e67e22") }
+  }
+  if (typeof m.lat !== "number" || typeof m.lon !== "number") return null
+  const a = aeroDay(m.lat, m.lon)
+  if (!a) return null
+  const df = new DateFormatter()
+  df.dateFormat = "HH'h'mm"
+  return { text: `${a.kind === "end" ? "🌇" : "🌅"} ${df.string(a.time)}`, color: SUB }
+}
+
+// ---------- Widget ----------
+function txt(stack, s, size, color, style = "regular") {
+  const t = stack.addText(s)
+  t.font = style === "bold" ? Font.boldSystemFont(size)
+    : style === "semibold" ? Font.semiboldSystemFont(size)
+    : style === "mono" ? Font.regularMonospacedSystemFont(size)
+    : Font.systemFont(size)
+  t.textColor = color
+  return t
+}
+function badge(stack, label, color) {
+  const b = stack.addStack()
+  b.backgroundColor = color
+  b.cornerRadius = 5
+  b.setPadding(2, 6, 2, 6)
+  txt(b, label, 10, Color.white(), "bold")
+}
+
+// Frise TAF dans le widget : une case par heure, liseré du haut = TEMPO/PROB plus défavorable
+function friseWidget(w, t, width) {
+  const tl = tafTimeline(t)
+  const row = w.addStack()
+  row.centerAlignContent()
+  txt(row, `TAF ${t.icaoId}`, 9, SUB, "semibold")
+  row.addSpacer(6)
+  const cells = row.addStack()
+  cells.spacing = 2
+  const cw = Math.floor((width - 2 * (FRISE_H - 1)) / FRISE_H)
+  for (const h of tl) {
+    const col = cells.addStack()
+    col.layoutVertically()
+    col.spacing = 1
+    const top = col.addStack()
+    top.size = new Size(cw, 3)
+    top.cornerRadius = 1
+    top.backgroundColor = h.tempo ? COLORS[h.tempo] : new Color("#000000", 0)
+    const cell = col.addStack()
+    cell.size = new Size(cw, 8)
+    cell.cornerRadius = 2
+    cell.backgroundColor = h.base === "?" ? EMPTY : COLORS[h.base]
+  }
+  row.addSpacer(4)
+  txt(row, `+${FRISE_H}h`, 9, SUB)
+}
+
+function buildWidget(d) {
+  const fam = config.widgetFamily || "medium"
+  const w = new ListWidget()
+  w.backgroundColor = BG
+  w.setPadding(12, 14, 10, 14)
+  w.refreshAfterDate = new Date(Date.now() + REFRESH_MIN * 60 * 1000)
+  w.url = URLScheme.forRunningScript() // toucher → vue détaillée défilante
+
+  const m = d.metars[0], t = d.tafs[0]
+  if (!m) {
+    txt(w, "METAR", 16, FG, "bold")
+    txt(w, d.reason === "position" ? "Position indisponible" : d.reason === "réseau" ? "Réseau / NOAA indisponible" : "Données indisponibles", 12, SUB)
+    if (d.err) txt(w, d.err, 8, SUB)
+    return w
+  }
+
+  const cat = flightCat(m)
+  const age = ageMin(m)
+
+  // En-tête : OACI + catégorie + âge
+  const head = w.addStack()
+  head.centerAlignContent()
+  txt(head, m.icaoId, fam === "small" ? 18 : 20, FG, "bold")
+  head.addSpacer(6)
+  badge(head, cat, new Color(BADGE[cat] || BADGE["?"]))
+  head.addSpacer(8)
+  // « il y a … » mis à jour en direct par iOS, sans relancer le script
+  const ageColor = d.stale || age > 75 ? new Color("#e67e22") : SUB
+  txt(head, "il y a ", 11, ageColor)
+  const obsDate = m.obsTime ? new Date(m.obsTime * 1000) : new Date(m.reportTime)
+  const live = head.addDate(obsDate) // occupe l'espace libre, texte aligné à gauche
+  live.applyRelativeStyle()
+  live.font = Font.systemFont(11)
+  live.textColor = ageColor
+  live.lineLimit = 1
+  live.minimumScaleFactor = 0.7
+
+  // En haut à droite : alerte brouillard si besoin, sinon jour aéronautique
+  if (fam !== "small") {
+    const corner = cornerInfo(m)
+    if (corner) txt(head, corner.text, 11, corner.color, "semibold")
+  }
+
+  const info = [`📍 ${Math.round(m._d)} km`, fam === "small" ? elevFt(m) : nameElev(m), d.stale ? "⚠️ " + staleLabel(d) : ""]
+    .filter(Boolean).join(" · ")
+  txt(w, info, 11, SUB).lineLimit = 1
+
+  w.addSpacer(fam === "small" ? 4 : 6)
+
+  const tdp = (m.temp !== undefined && m.dewp !== undefined) ? `${m.temp}° / ${m.dewp}°` : "–"
+  const qnh = m.altim ? `Q${Math.round(m.altim)}` : "–"
+  const xw = xwindText(m, true)
+
+  if (fam === "small") {
+    txt(w, `🌬 ${windText(m)}`, 12, FG, "semibold")
+    if (xw) txt(w, xw.replace("🛬 ", ""), 10, SUB).lineLimit = 1
+    txt(w, `👁 ${visText(m)}`, 12, FG)
+    txt(w, `🌡 ${tdp}  ${qnh}`, 12, FG)
+    w.addSpacer()
+    txt(w, obsTimeLocal(m), 9, SUB)
+    return w
+  }
+
+  const row1 = w.addStack()
+  txt(row1, `🌬 ${windText(m)}`, 13, FG, "semibold")
+  row1.addSpacer()
+  txt(row1, `👁 ${visText(m)}`, 13, FG)
+  const row2 = w.addStack()
+  txt(row2, `🌡 ${tdp}`, 13, FG)
+  row2.addSpacer()
+  txt(row2, qnh, 13, FG, "semibold")
+  const row3 = w.addStack()
+  if (xw) { txt(row3, xw, 12, FG).lineLimit = 1; row3.addSpacer(8) }
+  row3.addSpacer()
+  txt(row3, `☁️ ${cloudText(m)}`, 11, SUB).lineLimit = 1
+
+  w.addSpacer(5)
+  const raw = txt(w, m.rawOb || "", fam === "large" ? 13 : 10, FG, "mono")
+  raw.minimumScaleFactor = 0.6
+  raw.lineLimit = fam === "large" ? 6 : 2
+
+  w.addSpacer()
+  if (t && (t.fcsts || []).length) {
+    friseWidget(w, t, fam === "large" ? 230 : 210)
+    w.addSpacer(4)
+  }
+  const foot = w.addStack()
+  txt(foot, `Obs. ${obsTimeLocal(m)}`, 9, SUB)
+  foot.addSpacer()
+  txt(foot, "＋ 3 METAR · 3 TAF ›", 9, SUB)
+  return w
+}
+
+// ---------- Vue détaillée (dans l'app) ----------
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]))
+
+function friseHTML(t) {
+  if (!(t.fcsts || []).length) return ""
+  const tl = tafTimeline(t)
+  const nights = nightRanges(t.lat, t.lon, tl[0].time.getTime() / 1000, tl[0].time.getTime() / 1000 + FRISE_H * 3600)
+  const cells = tl.map((h, i) => {
+    const lbl = String(h.time.getUTCHours()).padStart(2, "0")
+    const night = inRanges(nights, h.time.getTime() / 1000 + 1800)
+    return `<div class="fc${night ? " night" : ""}">
+      <div class="ft" style="background:${h.tempo ? HEX[h.tempo] : "transparent"}"></div>
+      <div class="fb" style="background:${h.base === "?" ? "var(--empty)" : HEX[h.base]}"></div>
+      <div class="fl">${i % 2 === 0 ? lbl + "Z" : ""}</div></div>`
+  }).join("")
+  return `<div class="frise">${cells}</div>`
+}
+
+// Graphique du plafond prévu par le TAF sur CEIL_H heures :
+// ligne pleine = prévision de base (FM, BECMG en rampe), zone colorée = TEMPO, zone claire = PROB
+function tafCeilSVG(t) {
+  const fc = (t.fcsts || []).slice().sort((a, b) => a.timeFrom - b.timeFrom)
+  if (!fc.length) return ""
+  const t0 = Math.floor(Date.now() / 3600000) * 3600, t1 = t0 + CEIL_H * 3600
+  if (t.validTimeTo && t.validTimeTo < t0) return ""
+
+  const norm = c => (c === null || c === undefined || c > 5000) ? null : c
+  const ceilOf = st => norm(ceilingFt(st))
+  const isTempo = f => (f.fcstChange === "TEMPO" || f.fcstChange === "PROB" || f.probability) &&
+    f.fcstChange !== "FM" && f.fcstChange !== "BECMG"
+
+  // Points clés de la ligne de base : { t, c } (c = null : pas de plafond)
+  let st = {}
+  const pts = []
+  for (const f of fc.filter(f => !isTempo(f))) {
+    const before = ceilOf(st)
+    if (f.fcstChange === "BECMG") {
+      st = merge(st, f)
+      pts.push({ t: f.timeFrom, c: before }, { t: becEnd(f), c: ceilOf(st) })
+    } else {
+      st = merge({}, f) // période initiale ou FM : remplace tout l'état
+      if (pts.length) pts.push({ t: f.timeFrom, c: before })
+      pts.push({ t: f.timeFrom, c: ceilOf(st) })
+    }
+  }
+  if (!pts.length) return ""
+  pts.sort((a, b) => a.t - b.t)
+  pts.push({ t: Math.max(t1, pts[pts.length - 1].t), c: ceilOf(st) })
+
+  // TEMPO / PROB qui détériorent le plafond
+  const tempos = fc.filter(isTempo).filter(f => f.timeTo > t0 && f.timeFrom < t1).map(f => {
+    const hasCloud = Array.isArray(f.clouds) && f.clouds.length
+    const clear = hasCloud && f.clouds.some(c => ["SKC", "CLR", "NSC", "NCD", "CAVOK"].includes(c.cover))
+    const vv = tafVV(f)
+    const c = hasCloud && !clear || vv ? norm(ceilingFt({ clouds: clear ? [] : f.clouds, vertVis: vv })) : null
+    return { from: f.timeFrom, to: f.timeTo, prob: f.probability || (f.fcstChange === "PROB" ? 30 : 0), c }
+  }).filter(x => x.c !== null)
+
+  // Échelle : plus haut plafond affiché (+15 %), arrondi, minimum 1000 ft
+  const vals = []
+  const lastBefore = pts.filter(p => p.t < t0).pop()
+  if (lastBefore && lastBefore.c !== null) vals.push(lastBefore.c)
+  pts.filter(p => p.t >= t0 && p.t <= t1 && p.c !== null).forEach(p => vals.push(p.c))
+  tempos.forEach(x => vals.push(x.c))
+  const CMAX = [1000, 1500, 2000, 3000, 5000].find(v => v >= (vals.length ? Math.max(...vals) : 0) * 1.15) || 5000
+
+  const W = 320, L = 38, R = 8, PH = 62
+  const yNoCeil = 21, y2 = 41, yb = y2 + PH
+  const X = tt => L + (tt - t0) / (t1 - t0) * (W - L - R)
+  const yCeil = c => y2 + (1 - Math.min(CMAX, c) / CMAX) * PH
+  const yOf = c => c === null ? yNoCeil : yCeil(c)
+  const ys = pts.map(p => ({ t: p.t, y: yOf(p.c), open: p.c === null }))
+  const baseY = tt => {
+    for (let i = 0; i < ys.length - 1; i++) {
+      const a = ys[i], b = ys[i + 1]
+      if (tt >= a.t && tt < b.t) return a.y + (b.y - a.y) * (tt - a.t) / (b.t - a.t)
+    }
+    return ys[ys.length - 1].y
+  }
+
+  // Fond coloré par catégorie (seuils de plafond)
+  const band = (ya, yb2, cat) => `<rect x="${L}" y="${Math.min(ya, yb2)}" width="${W - L - R}" height="${Math.abs(yb2 - ya)}" fill="${HEX[cat]}" opacity=".2"/>`
+  const bands = [[0, 500, "LIFR"], [500, 1000, "IFR"], [1000, 3000, "MVFR"], [3000, 5000, "VFR"]]
+    .filter(([a]) => a < CMAX).map(([a, b, c]) => band(yCeil(a), yCeil(Math.min(b, CMAX)), c)).join("")
+    + `<rect x="${L}" y="${yNoCeil - 5}" width="${W - L - R}" height="10" fill="${HEX.VFR}" opacity=".15"/>`
+
+  // Zones TEMPO / PROB : entre la ligne de base et le plafond annoncé, là où il est plus bas
+  let zones = "", patDefs = ""
+  const pats = new Set()
+  for (const x of tempos) {
+    const yT = yCeil(x.c)
+    const a = Math.max(x.from, t0), b = Math.min(x.to, t1)
+    const runs = []
+    let run = null
+    for (let tt = a; tt <= b + 1; tt += 600) {
+      const q = Math.min(tt, b), yBase = baseY(q)
+      if (yT > yBase + 0.5) { (run = run || []).push({ x: X(q), yBase }) } else if (run) { runs.push(run); run = null }
+    }
+    if (run) runs.push(run)
+    const col = HEX[catFrom(x.c, null)]
+    // Hachures : restent visibles même quand la zone est de la même couleur que le fond
+    const pid = `hp-${t.icaoId}-${col.slice(1)}`
+    if (!pats.has(pid)) {
+      pats.add(pid)
+      patDefs += `<pattern id="${pid}" width="4" height="4" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="4" height="4" fill="${col}" opacity=".3"/><line x1="0" y1="0" x2="0" y2="4" stroke="${col}" stroke-width="2"/></pattern>`
+    }
+    for (const r of runs) {
+      if (r.length < 2) continue
+      const top = r.map(q => `${q.x.toFixed(1)},${q.yBase.toFixed(1)}`)
+      const bot = r.slice().reverse().map(q => `${q.x.toFixed(1)},${yT.toFixed(1)}`)
+      zones += `<polygon points="${top.concat(bot).join(" ")}" fill="url(#${pid})" opacity="${x.prob ? 0.55 : 1}" stroke="${col}" stroke-width="1"/>`
+        + `<line x1="${r[0].x.toFixed(1)}" x2="${r[r.length - 1].x.toFixed(1)}" y1="${yT.toFixed(1)}" y2="${yT.toFixed(1)}" stroke="${col}" stroke-width="2" stroke-dasharray="${x.prob ? "2 2" : "none"}"/>`
+      // Étiquette : plafond annoncé (et probabilité), sous la zone
+      zones += `<text x="${(r[0].x + 2).toFixed(1)}" y="${(yT + 9 > yb - 1 ? Math.min(...r.map(q => q.yBase)) - 3 : yT + 9).toFixed(1)}" class="ax">${x.prob ? "P" + x.prob + " " : ""}${x.c}</text>`
+    }
+  }
+
+  // Ligne de base : pleine, en pointillés quand elle rejoint ou quitte « sans plafond »
+  let line = ""
+  for (let i = 1; i < ys.length; i++) {
+    const a = ys[i - 1], b = ys[i]
+    if (b.t < t0 - 1 || a.t > t1 + 1) continue
+    if (a.t === b.t && a.y === b.y) continue
+    line += `<line x1="${X(a.t).toFixed(1)}" y1="${a.y.toFixed(1)}" x2="${X(b.t).toFixed(1)}" y2="${b.y.toFixed(1)}" stroke="var(--fg)" stroke-width="2" stroke-linecap="round"${a.open || b.open ? ' stroke-dasharray="3 3" opacity=".6"' : ""}/>`
+  }
+
+  const lbl = (x, y, s, anchor = "end") => `<text x="${x}" y="${y}" text-anchor="${anchor}" class="ax">${s}</text>`
+  const TICKS = { 1000: [0, 250, 500, 750, 1000], 1500: [0, 500, 1000, 1500], 2000: [0, 500, 1000, 1500, 2000],
+    3000: [0, 1000, 2000, 3000], 5000: [0, 1000, 3000, 5000] }
+  const ticks = TICKS[CMAX].map(c => lbl(L - 4, yCeil(c) + 3, String(c)) + `<line x1="${L}" x2="${W - R}" y1="${yCeil(c)}" y2="${yCeil(c)}" class="gl"/>`).join("")
+  let timeTicks = ""
+  const STEP = CEIL_H > 12 ? 14400 : 7200 // repères toutes les 4 h (24 h) ou 2 h
+  for (let tt = Math.ceil(t0 / STEP) * STEP; tt <= t1; tt += STEP) {
+    const x = X(tt), hh = String(new Date(tt * 1000).getUTCHours()).padStart(2, "0")
+    timeTicks += `<line x1="${x}" x2="${x}" y1="${y2}" y2="${yb}" class="gl"/>` + lbl(x, yb + 12, hh + "Z", "middle")
+  }
+  const nowX = X(Date.now() / 1000)
+  const id = `tc-${t.icaoId}`
+  // Hors période de validité du TAF : zone grisée, comme sur la frise
+  const xa = Math.max(L, Math.min(W - R, X(t.validTimeFrom || t0)))
+  const xb = Math.max(L, Math.min(W - R, X(t.validTimeTo || t1)))
+  const gTop = yNoCeil - 6, gH = yb - gTop
+  const nightR = nightRanges(t.lat, t.lon, t0, t1)
+  const nightRects = nightR.map(([a, b]) => `<rect x="${X(a).toFixed(1)}" y="${gTop}" width="${(X(b) - X(a)).toFixed(1)}" height="${gH}" fill="#000" class="nt"/>`).join("")
+  let greyed = ""
+  if (xa - L > 0.5) greyed += `<rect x="${L}" y="${gTop}" width="${(xa - L).toFixed(1)}" height="${gH}" fill="var(--empty)" opacity=".92"/>`
+  if (W - R - xb > 0.5) greyed += `<rect x="${xb.toFixed(1)}" y="${gTop}" width="${(W - R - xb).toFixed(1)}" height="${gH}" fill="var(--empty)" opacity=".92"/>`
+    + `<text x="${(xb + 4).toFixed(1)}" y="${(y2 + 12).toFixed(1)}" class="ax">fin du TAF</text>`
+  return `<svg class="hist" viewBox="0 0 ${W} ${yb + 16}" role="img" aria-label="Plafond prévu par le TAF sur ${CEIL_H} h">
+    <defs>${patDefs}<clipPath id="${id}"><rect x="${xa.toFixed(1)}" y="${gTop}" width="${Math.max(0, xb - xa).toFixed(1)}" height="${gH}"/></clipPath></defs>
+    ${bands}${timeTicks}${ticks}${nightRects}${greyed}
+    ${lbl(L, 8, "Plafond prévu (ft) · zone = TEMPO, claire = PROB", "start")}${nightR.length ? lbl(W - R, 8, "▒ nuit", "end") : ""}${lbl(L - 4, yNoCeil + 3, "sans")}
+    <g clip-path="url(#${id})">${zones}${line}</g>
+    <line x1="${nowX.toFixed(1)}" x2="${nowX.toFixed(1)}" y1="${y2}" y2="${yb}" stroke="var(--fg)" stroke-width="1" stroke-dasharray="2 2" opacity=".5"/>
+  </svg>`
+}
+
+// Graphique visibilité (échelle log) + plafond (plafonné à 5000 ft) sur HIST_H heures
+function histSVG(hist, m) {
+  // seuls les relevés des HIST_H dernières heures sont tracés (sinon points empilés au bord gauche)
+  if (hist) {
+    const tStart = Date.now() / 1000 - HIST_H * 3600
+    const i0 = hist.findIndex(h => h.t >= tStart)
+    const rest = i0 < 0 ? [] : hist.slice(i0)
+    if (i0 > 0 && rest.length && rest[0].t > tStart + 60) {
+      // le relevé juste avant la fenêtre sert à faire démarrer la courbe au bord gauche (sans point)
+      const a = hist[i0 - 1], b = rest[0], f = (tStart - a.t) / (b.t - a.t)
+      const mix = (x, y) => x === null || y === null ? x : x + (y - x) * f
+      rest.unshift({ t: tStart, edge: true, vis: mix(a.vis, b.vis), ceil: mix(a.ceil, b.ceil), noCeil: f < 0.5 ? a.noCeil : b.noCeil, unk: a.unk || b.unk })
+    }
+    hist = rest
+  }
+  if (!hist || hist.length < 2) return `<p class="s" style="margin-top:8px">Historique insuffisant pour tracer le graphique.</p>`
+  // Beau temps constant : une phrase plutôt qu'un graphique vide aux fonds rouges
+  if (hist.length >= 3 && hist.every(h => h.noCeil && h.vis !== null && h.vis >= 10)) {
+    const real = hist.filter(h => !h.edge) // relevés réels, sans le point ajouté au bord gauche
+    const unk = real.some(h => h.unk)
+    const n = real.length
+    return `<p class="calm">Visibilité ≥ 10 km${unk ? "" : " et pas de plafond"} sur les ${n} derniers relevés (6 h)${unk ? (real.every(h => h.unk) ? ". Plafond non mesuré par la station" : ". Plafond mesuré par moments seulement, aucun relevé") : ""}</p>`
+  }
+  const W = 320, L = 38, R = 8, PH = 62, GAP = 46, T = 20
+  const now = Date.now() / 1000, t0 = now - HIST_H * 3600
+  const X = t => L + (Math.max(t0, t) - t0) / (now - t0) * (W - L - R)
+  const lg = v => Math.log10(Math.max(0.1, Math.min(10, v)))
+  const yVis = v => T + (1 - (lg(v) + 1) / 2) * PH                 // 0,1 km → 10 km
+  const y2 = T + PH + GAP
+  // Échelle du plafond adaptée à chaque station : plus haut plafond observé (+15 %),
+  // arrondi à 1000/1500/2000/3000/5000 ft, minimum 1000 ft. Les « pas de plafond » sont ignorés.
+  const obs = hist.filter(h => !h.noCeil).map(h => h.ceil)
+  const target = (obs.length ? Math.max(...obs) : 0) * 1.15
+  const CMAX = [1000, 1500, 2000, 3000, 5000].find(v => v >= target) || 5000
+  const yCeil = c => y2 + (1 - Math.min(CMAX, c) / CMAX) * PH
+  const yNoCeil = y2 - 15 // bande « sans plafond » au-dessus du graphique
+
+  // Bandes de fond par catégorie (seuils FAA convertis en km pour la visibilité)
+  const band = (y1, ya, yb, cat) =>
+    `<rect x="${L}" y="${Math.min(ya, yb)}" width="${W - L - R}" height="${Math.abs(yb - ya)}" fill="${HEX[cat]}" opacity=".2"/>`
+  const visBands = band(0, yVis(0.1), yVis(1.6), "LIFR") + band(0, yVis(1.6), yVis(4.8), "IFR")
+    + band(0, yVis(4.8), yVis(8), "MVFR") + band(0, yVis(8), yVis(10), "VFR")
+  const ceilBands = [[0, 500, "LIFR"], [500, 1000, "IFR"], [1000, 3000, "MVFR"], [3000, 5000, "VFR"]]
+    .filter(([a]) => a < CMAX).map(([a, b, c]) => band(0, yCeil(a), yCeil(Math.min(b, CMAX)), c)).join("")
+
+  const line = (pts, color) => {
+    const p = pts.filter(q => q.y !== null)
+    if (!p.length) return ""
+    return `<polyline points="${p.map(q => `${q.x.toFixed(1)},${q.y.toFixed(1)}`).join(" ")}" fill="none" stroke="${color}" stroke-width="2" stroke-linejoin="round"/>`
+      + p.filter(q => !q.edge).map(q => `<circle cx="${q.x.toFixed(1)}" cy="${q.y.toFixed(1)}" r="2.6" fill="${q.open ? "var(--card)" : color}" stroke="${color}" stroke-width="1.5"/>`).join("")
+  }
+  const visPts = hist.map(h => ({ x: X(h.t), y: h.vis === null ? null : yVis(h.vis), edge: h.edge }))
+  const ceilPts = hist.filter(h => !h.unk).map(h => ({ x: X(h.t), y: h.noCeil ? yNoCeil : yCeil(h.ceil), open: h.noCeil, edge: h.edge }))
+  // Segments pleins entre plafonds mesurés, pointillés vers/depuis « sans plafond »
+  let ceilLine = ""
+  for (let i = 1; i < ceilPts.length; i++) {
+    const a = ceilPts[i - 1], b = ceilPts[i]
+    ceilLine += `<line x1="${a.x.toFixed(1)}" y1="${a.y.toFixed(1)}" x2="${b.x.toFixed(1)}" y2="${b.y.toFixed(1)}" stroke="var(--fg)" stroke-width="2" stroke-linecap="round"${a.open || b.open ? ' stroke-dasharray="3 3" opacity=".6"' : ""}/>`
+  }
+  ceilLine += ceilPts.filter(q => !q.edge).map(q => `<circle cx="${q.x.toFixed(1)}" cy="${q.y.toFixed(1)}" r="2.6" fill="${q.open ? "var(--card)" : "var(--fg)"}" stroke="var(--fg)" stroke-width="1.5"/>`).join("")
+
+  const lbl = (x, y, s, anchor = "end") => `<text x="${x}" y="${y}" text-anchor="${anchor}" class="ax">${s}</text>`
+  const visTicks = [[0.2, "200 m"], [1, "1 km"], [5, "5 km"], [10, "10 km+"]]
+    .map(([v, s]) => lbl(L - 4, yVis(v) + 3, s) + `<line x1="${L}" x2="${W - R}" y1="${yVis(v)}" y2="${yVis(v)}" class="gl"/>`).join("")
+  const TICKS = { 1000: [0, 250, 500, 750, 1000], 1500: [0, 500, 1000, 1500], 2000: [0, 500, 1000, 1500, 2000],
+    3000: [0, 1000, 2000, 3000], 5000: [0, 1000, 3000, 5000] }
+  const ceilTicks = TICKS[CMAX].map(c => [c, String(c)])
+    .map(([c, s]) => lbl(L - 4, yCeil(c) + 3, s) + `<line x1="${L}" x2="${W - R}" y1="${yCeil(c)}" y2="${yCeil(c)}" class="gl"/>`).join("")
+
+  // Repères horaires (UTC) toutes les 2 h
+  let timeTicks = ""
+  const first = Math.ceil(t0 / 7200) * 7200
+  for (let t = first; t <= now; t += 7200) {
+    const x = X(t), hh = String(new Date(t * 1000).getUTCHours()).padStart(2, "0")
+    timeTicks += `<line x1="${x}" x2="${x}" y1="${T}" y2="${y2 + PH}" class="gl"/>` + lbl(x, y2 + PH + 12, hh + "Z", "middle")
+  }
+
+  // Nuit (hors jour aéronautique) : teinte légère sur les deux panneaux
+  const nightR = nightRanges(m && m.lat, m && m.lon, t0, now)
+  const nightRects = nightR.map(([a, b]) => {
+    const x = X(a).toFixed(1), w = (X(b) - X(a)).toFixed(1)
+    return `<rect x="${x}" y="${T}" width="${w}" height="${PH}" fill="#000" class="nt"/>`
+      + `<rect x="${x}" y="${yNoCeil - 6}" width="${w}" height="${y2 + PH - yNoCeil + 6}" fill="#000" class="nt"/>`
+  }).join("")
+  const H = y2 + PH + 16
+  return `<svg class="hist" viewBox="0 0 ${W} ${H}" role="img" aria-label="Visibilité et plafond sur ${HIST_H} h">
+    ${visBands}${ceilBands}${timeTicks}${visTicks}${ceilTicks}${nightRects}
+    ${lbl(L, T - 8, "Visibilité (échelle log)", "start")}${nightR.length ? lbl(W - R, T - 8, "▒ nuit", "end") : ""}${lbl(L, y2 - 28, hist.some(h => h.unk && !h.edge) ? "Plafond (ft) · relevés sans mesure non tracés" : "Plafond (ft)", "start")}${lbl(L - 4, yNoCeil + 3, "sans")}
+    ${line(visPts, "var(--fg)")}${ceilLine}
+  </svg>`
+}
+
+const BADGE = { VFR: "#1a7a43", MVFR: "#1f69a6", IFR: "#c0392b", LIFR: "#9426a8", "?": "#66666b" }
+function rwySVG(m) {
+  const x = crosswind(m)
+  if (!x || x.calm || x.vrb) return ""
+  const hdg = (m._rwys.find(e => e.name === x.rwy) || {}).hdg
+  const a = parseInt(x.rwy), b = (a + 17) % 36 + 1, two = v => String(v).padStart(2, "0")
+  // orienté nord en haut ; la flèche montre d'où vient le vent
+  return `<svg class="rw" viewBox="-50 -50 100 100" role="img" aria-label="Piste ${x.rwy}, vent du ${m.wdir}°">
+    <circle r="47" fill="none" stroke="var(--line)"/><line y1="-47" y2="-41" stroke="var(--sub)" stroke-width="1.5"/>
+    <g transform="rotate(${hdg})"><rect x="-6" y="-23" width="12" height="46" rx="1" fill="var(--rwy)"/>
+      <line y1="-10" y2="10" stroke="#fff" stroke-width="1.2" stroke-dasharray="4 3"/>
+      <text y="20.5" text-anchor="middle" font-size="7.5" font-weight="700" fill="#fff">${two(a)}</text>
+      <text y="20.5" text-anchor="middle" font-size="7.5" font-weight="700" fill="#fff" transform="rotate(180)">${two(b)}</text></g>
+    <g transform="rotate(${m.wdir})"><path d="M0 -47V-29M-6 -35L0 -28L6 -35" fill="none" stroke="var(--card)" stroke-width="6"/><path d="M0 -47V-29M-6 -35L0 -28L6 -35" fill="none" stroke="var(--wind)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></g></svg>`
+}
+
+function metarCard(m, place, age, chart) {
+  const cat = flightCat(m), c = ceilingFt(m), xw = xwindText(m)
+  // La ou les valeurs qui dégradent la catégorie prennent sa couleur
+  const bad = k => cat !== "VFR" && cat !== "?" && k === cat
+  const num = v => typeof v === "number" ? `${v}°` : "–"
+  const cell = (l, t, on) => `<div${on ? ` style="color:var(--c${cat})"` : ""}><i>${l}</i><b>${esc(t)}</b></div>`
+  const fog = fogTag(m).replace(/^ · /, "")
+  return `<div class="card">
+    <div class="h"><b>${esc(m.icaoId)}</b><span class="b" style="background:${BADGE[cat] || BADGE["?"]}">${cat}</span><span class="age">${age}</span></div>
+    <p class="s">${place}</p>
+    <div class="top"><div class="g">
+      ${cell("Vent", windText(m))}${cell("Visibilité", visText(m), bad(catFrom(null, visSM(m))))}
+      ${cell("Plafond", c !== null ? c + " ft" : noCloudData(m) ? "Non mesuré" : "Aucun", bad(catFrom(c, null)))}${cell("QNH", m.altim ? String(Math.round(m.altim)) : "–")}
+    </div>${rwySVG(m)}</div>
+    <div class="dec">${xw ? esc(xw.replace("🛬 ", "")) + "<br>" : ""}${num(m.temp)} / point de rosée ${num(m.dewp)}${fog ? " &nbsp;" + fog : ""} &nbsp; ${esc(cloudText(m))}</div>
+    <pre>${esc(m.rawOb)}</pre>
+    ${chart}</div>`
+}
+
+function buildHTML(d) {
+  const place = x => `${esc(nameElev(x))}, à ${Math.round(x._d)} km`
+  const metarCards = d.metars.map(m => metarCard(m, place(m), `il y a ${ageMin(m)} min`, histSVG(m._hist, m))).join("") || `<p class="s">Aucun METAR à proximité.</p>`
+
+  const tafCards = d.tafs.map(t => `<div class="card">
+      <div class="h"><b>${esc(t.icaoId)}</b><span class="b" style="background:var(--rwy)">TAF</span><span class="age">${esc(aeroText(t))}</span></div>
+      <p class="s">${place(t)}<br>${esc(tafValidity(t))}</p>
+      ${friseHTML(t)}
+      ${tafCeilSVG(t)}
+      <pre>${esc(tafLines(t))}</pre></div>`).join("") || `<p class="s">Aucun TAF à proximité.</p>`
+
+  const legend = ["VFR", "MVFR", "IFR", "LIFR"].map(c => `<span><i style="background:${HEX[c]}"></i>${c}</span>`).join("")
+
+  return `<!DOCTYPE html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">
+  <style>
+    :root{color-scheme:light dark;--bg:#f4f6f9;--fg:#111;--sub:#5c6370;--card:#fff;--empty:#dfe3e8}
+    @media(prefers-color-scheme:dark){:root{--bg:#15181d;--fg:#f2f2f2;--sub:#9aa0a8;--card:#1f232a;--empty:#2a2f37}}
+    body{margin:0;padding:16px 14px 40px;background:var(--bg);color:var(--fg);font:15px -apple-system,system-ui}
+    h2{font-size:13px;letter-spacing:.08em;color:var(--sub);margin:22px 4px 8px}
+    .card{background:var(--card);border-radius:14px;padding:12px 14px;margin-bottom:10px}
+    .h{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+    .h b{font-size:18px}
+    .b{color:#fff;font-size:11px;font-weight:700;padding:2px 7px;border-radius:5px}
+    .s{color:var(--sub);font-size:12px}
+    .dec{margin-top:6px;font-size:13px}
+    pre{white-space:pre-wrap;font:13px ui-monospace,Menlo,monospace;margin:8px 0 0;line-height:1.45}
+    .stale{color:#e67e22;font-size:12px;margin:0 4px}
+    .frise{display:flex;gap:3px;margin-top:10px}
+    .fc{flex:1;min-width:0}
+    .ft{height:4px;border-radius:2px;margin-bottom:2px}
+    .fb{height:14px;border-radius:3px}
+    .fc.night .ft,.fc.night .fb{opacity:.45}
+    .fl{font-size:9px;color:var(--sub);margin-top:3px;white-space:nowrap}
+    .hist{width:100%;height:auto;margin-top:10px;display:block}
+    .hist .ax{font-size:8px;fill:var(--sub);font-family:-apple-system,system-ui}
+    .hist .gl{stroke:var(--sub);stroke-width:.5;opacity:.35}
+    .legend{display:flex;flex-wrap:wrap;gap:10px;font-size:11px;color:var(--sub);margin:0 4px 8px}
+    .legend i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:4px;vertical-align:-1px}
+    :root{--line:#d5dae1;--rwy:#4a5361;--wind:#d35400;--cMVFR:#1f69a6;--cIFR:#c0392b;--cLIFR:#9426a8}
+    .nt{opacity:.13}
+    @media(prefers-color-scheme:dark){:root{--line:#3a414b;--rwy:#5d6776;--wind:#ff9d4d;--cMVFR:#6db8f2;--cIFR:#ff8a7a;--cLIFR:#e08cf0}.nt{opacity:.42}}
+    h2{font-size:17px;letter-spacing:0;color:var(--fg)}
+    .card{padding:14px}
+    .h b{font-size:24px;letter-spacing:-.01em}
+    .age{margin-left:auto;font-size:13px;color:var(--sub)}
+    p.s{margin:2px 0 0;font-size:13px;line-height:1.4}
+    .top{display:flex;align-items:center;gap:12px;margin-top:12px}
+    .g{flex:1;display:grid;grid-template-columns:1.25fr 1fr;gap:10px 12px}
+    .g i{display:block;font-style:normal;font-size:12px;color:var(--sub)}
+    .g b{font-size:19px;font-weight:650;font-variant-numeric:tabular-nums;white-space:nowrap}
+    .rw{width:104px;flex:none}
+    .dec{margin-top:12px;line-height:1.55}
+    .calm{margin:12px 0 0;padding:9px 12px;border-radius:8px;background:rgba(46,204,113,.16);font-size:13px}
+    .frise{margin:12px 2.5% 0 11.875%;gap:2px}.fl{display:none}
+    .cards{display:grid;gap:10px}.card{margin:0;min-width:0}.card:only-child{grid-column:1/-1}
+    @media(min-width:760px){.cards{grid-template-columns:1fr 1fr;align-items:start}}
+    .h .age b{font-size:13px;letter-spacing:0}
+  </style></head><body>
+  ${d.stale ? `<p class="stale">⚠️ ${esc(staleLabel(d))} – dernières données en cache.</p>` : ""}
+  <h2>METAR les plus proches</h2><div class="cards">${metarCards}</div>
+  <h2>TAF les plus proches</h2>
+  <div class="legend">${legend}<span>· liseré du haut = TEMPO / PROB</span><span>· teinte atténuée = nuit</span></div>
+  <div class="cards">${tafCards}</div>
+  <p style="text-align:center;margin:26px 0 8px"><button id="cc" style="font:inherit;font-size:13px;padding:8px 16px;border-radius:10px;border:1px solid var(--sub);background:transparent;color:var(--sub)">🗑 Vider le cache</button></p>
+  <script>
+    var ccArmed = false
+    document.getElementById("cc").addEventListener("click", function () {
+      if (!ccArmed) { ccArmed = true; this.textContent = "Confirmer : vider le cache ?"; return }
+      location.href = "metar-cache://clear"
+    })
+  </script>
+  <script>
+    // Texte des graphiques : taille constante à l'écran (iPhone comme iPad), indépendante de la largeur du graphique
+    function fitCharts() {
+      document.querySelectorAll("svg.hist").forEach(function (s) {
+        var k = s.getBoundingClientRect().width / 320
+        if (!k) return
+        s.querySelectorAll("text").forEach(function (t) { t.style.fontSize = (11 / k) + "px" })
+        // Épaisseurs : proportionnelles sur iPhone, environ 2,2 px constants sur iPad
+        var f = innerWidth < 760 ? 1 : 1.1 / k
+        s.querySelectorAll("polyline,line").forEach(function (l) {
+          if (l.getAttribute("stroke-width") === "2") l.classList.add("tk")
+          if (l.classList.contains("tk")) l.setAttribute("stroke-width", 2 * f)
+        })
+        s.querySelectorAll("circle").forEach(function (c) { c.setAttribute("r", 2.6 * f); c.setAttribute("stroke-width", 1.5 * f) })
+      })
+    }
+    fitCharts()
+    addEventListener("resize", fitCharts)
+  </script>
+  </body></html>`
+}
+
+// ---------- Vider le cache ----------
+// Supprime les dernières données mémorisées (position, bulletins du widget, pistes).
+// Le dernier code OACI saisi est conservé.
+function clearCache() {
+  for (const n of ["metar_last_location.json", "metar_taf_nearest.json", "metar_choix_widget.json", "runways_cache_v2.json", "terrains_fr.json"]) {
+    try { if (fm.fileExists(P(n))) fm.remove(P(n)) } catch (e) {}
+  }
+}
+function attachCacheHandler(wv) {
+  wv.shouldAllowRequest = req => {
+    if (String(req.url).indexOf("metar-cache://") === 0) {
+      clearCache()
+      wv.evaluateJavaScript("var b=document.getElementById('cc');b.textContent='✓ Cache vidé';b.disabled=true;b.style.opacity=.6", false)
+      return false
+    }
+    return true
+  }
+}
+
+// ---------- Main ----------
+const data = await getData()
+
+if (config.runsInWidget) {
+  Script.setWidget(buildWidget(data))
+} else {
+  const wv = new WebView()
+  attachCacheHandler(wv)
+  await wv.loadHTML(buildHTML(data))
+  await wv.present(true)
+}
+Script.complete()
