@@ -57,8 +57,36 @@ def cap_par_seuils(piste):
     return math.degrees(math.atan2(x, y)) % 360
 
 
-def extremites(piste):
-    """[[nom, cap vrai], ...] ; le cap vient de la base, sinon des seuils, sinon du numéro de piste."""
+def positions(piste, lat0, lon0):
+    """Position des deux extrémités en mètres (est, nord) par rapport au terrain ; None si absente ou douteuse."""
+    bouts = []
+    for cote in ("le", "he"):
+        lat, lon = nombre(piste[cote + "_latitude_deg"]), nombre(piste[cote + "_longitude_deg"])
+        if lat is None or lon is None:
+            return None
+        bouts.append((
+            round((lon - lon0) * 111320 * math.cos(math.radians(lat0))),
+            round((lat - lat0) * 111320),
+        ))
+    # Saisie incohérente : loin du terrain, ou distance entre seuils sans rapport avec la longueur de piste
+    mesure = math.dist(*bouts)
+    longueur = (nombre(piste["length_ft"]) or 0) * 0.3048
+    if mesure < 100 or max(math.hypot(*b) for b in bouts) > 8000:
+        return None
+    if longueur and not 0.6 <= mesure / longueur <= 1.3:
+        return None
+    numero = re.match(r"\d+", piste["le_ident"].strip())
+    if not numero or ecart(cap_par_seuils(piste), int(numero[0]) * 10) > 15:
+        return None
+    return bouts
+
+
+def extremites(piste, lat0, lon0):
+    """[[nom, cap vrai, est, nord], ...], les deux extrémités d'une piste à la suite.
+
+    Le cap vient de la base, sinon des seuils, sinon du numéro de piste.
+    La position (mètres depuis le terrain) manque quand la base ne la donne pas.
+    """
     calcul = cap_par_seuils(piste)
     resultat = []
     for cote, cap_seuils in (("le", calcul), ("he", None if calcul is None else (calcul + 180) % 360)):
@@ -74,6 +102,10 @@ def extremites(piste):
             numero,
         )
         resultat.append([nom, round(cap) % 360 or 360])
+    bouts = positions(piste, lat0, lon0)
+    if bouts and len(resultat) == 2:
+        for extremite, bout in zip(resultat, bouts):
+            extremite.extend(bout)
     return resultat
 
 
@@ -81,7 +113,7 @@ def construire(aeroports, pistes):
     par_terrain = {}
     for p in pistes:
         if p["closed"] != "1" and "WAT" not in p["surface"].upper():
-            par_terrain.setdefault(p["airport_ref"], []).extend(extremites(p))
+            par_terrain.setdefault(p["airport_ref"], []).append(p)
 
     terrains = {}
     for a in aeroports:
@@ -97,7 +129,7 @@ def construire(aeroports, pistes):
             "nom": a["name"],
             "lat": round(lat, 5),
             "lon": round(lon, 5),
-            "pistes": par_terrain.get(a["id"], []),
+            "pistes": [e for p in par_terrain.get(a["id"], []) for e in extremites(p, lat, lon)],
         }
     return dict(sorted(terrains.items()))
 
