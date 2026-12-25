@@ -1,0 +1,124 @@
+#!/usr/bin/env python3
+"""Fabrique terrains.json : coordonnées et pistes des terrains français (codes LFxx).
+
+Source : OurAirports (domaine public), https://ourairports.com/data/
+Lancé par GitHub le 1er et le 16 du mois (.github/workflows/terrains.yml).
+En cas de source illisible ou incomplète, le script échoue et l'ancien fichier reste en place.
+"""
+import csv
+import datetime
+import io
+import json
+import math
+import re
+import sys
+import time
+import urllib.request
+from pathlib import Path
+
+SOURCE = "https://raw.githubusercontent.com/davidmegginson/ourairports-data/main/"
+SORTIE = Path(__file__).resolve().parent.parent / "terrains.json"
+MIN_TERRAINS = 380  # environ 435 terrains fin 2025 : nettement moins = source incomplète
+MIN_AVEC_PISTES = 370
+
+
+def telecharger(nom):
+    for essai in range(3):
+        try:
+            with urllib.request.urlopen(SOURCE + nom, timeout=60) as rep:
+                return list(csv.DictReader(io.StringIO(rep.read().decode("utf-8"))))
+        except OSError:
+            if essai == 2:
+                raise
+            time.sleep(10)
+
+
+def nombre(texte):
+    try:
+        return float(texte)
+    except (TypeError, ValueError):
+        return None
+
+
+def ecart(a, b):
+    return abs((a - b + 180) % 360 - 180)
+
+
+def cap_par_seuils(piste):
+    """Cap vrai de la première extrémité vers la seconde, d'après les coordonnées des seuils."""
+    lat1, lon1, lat2, lon2 = (
+        nombre(piste[c])
+        for c in ("le_latitude_deg", "le_longitude_deg", "he_latitude_deg", "he_longitude_deg")
+    )
+    if None in (lat1, lon1, lat2, lon2) or (lat1, lon1) == (lat2, lon2):
+        return None
+    y = lat2 - lat1
+    x = (lon2 - lon1) * math.cos(math.radians((lat1 + lat2) / 2))
+    return math.degrees(math.atan2(x, y)) % 360
+
+
+def extremites(piste):
+    """[[nom, cap vrai], ...] ; le cap vient de la base, sinon des seuils, sinon du numéro de piste."""
+    calcul = cap_par_seuils(piste)
+    resultat = []
+    for cote, cap_seuils in (("le", calcul), ("he", None if calcul is None else (calcul + 180) % 360)):
+        nom = piste[cote + "_ident"].strip().upper()
+        # « H1 », « 08H » : aires pour hélicoptères
+        if not re.fullmatch(r"\d{1,2}[LRC]?", nom) or not 1 <= int(re.match(r"\d+", nom)[0]) <= 36:
+            continue
+        numero = int(re.match(r"\d+", nom)[0]) * 10
+        # Un cap à plus de 15° du numéro de piste est une erreur de saisie
+        cap = next(
+            (c for c in (nombre(piste[cote + "_heading_degT"]), cap_seuils)
+             if c is not None and ecart(c, numero) <= 15),
+            numero,
+        )
+        resultat.append([nom, round(cap) % 360 or 360])
+    return resultat
+
+
+def construire(aeroports, pistes):
+    par_terrain = {}
+    for p in pistes:
+        if p["closed"] != "1" and "WAT" not in p["surface"].upper():
+            par_terrain.setdefault(p["airport_ref"], []).extend(extremites(p))
+
+    terrains = {}
+    for a in aeroports:
+        code = a["icao_code"] or a["gps_code"] or a["ident"]
+        if a["iso_country"] != "FR" or not re.fullmatch(r"LF[A-Z]{2}", code):
+            continue
+        if a["type"] in ("closed", "heliport", "seaplane_base"):
+            continue
+        lat, lon = nombre(a["latitude_deg"]), nombre(a["longitude_deg"])
+        if lat is None or lon is None:
+            continue
+        terrains[code] = {
+            "nom": a["name"],
+            "lat": round(lat, 5),
+            "lon": round(lon, 5),
+            "pistes": par_terrain.get(a["id"], []),
+        }
+    return dict(sorted(terrains.items()))
+
+
+def main():
+    terrains = construire(telecharger("airports.csv"), telecharger("runways.csv"))
+    avec_pistes = sum(1 for t in terrains.values() if t["pistes"])
+    if len(terrains) < MIN_TERRAINS or avec_pistes < MIN_AVEC_PISTES:
+        sys.exit(f"Source incomplète : {len(terrains)} terrains, dont {avec_pistes} avec pistes. Fichier inchangé.")
+    lignes = ",\n".join(
+        f"  {json.dumps(code)}: {json.dumps(t, ensure_ascii=False, separators=(',', ':'))}"
+        for code, t in terrains.items()
+    )
+    jour = datetime.datetime.now(datetime.timezone.utc).date().isoformat()
+    texte = (
+        f'{{\n"maj": "{jour}",\n"source": "OurAirports (domaine public)",\n"terrains": {{\n{lignes}\n}}\n}}\n'
+    )
+    json.loads(texte)
+    SORTIE.write_text(texte, encoding="utf-8")
+    print(f"{len(terrains)} terrains, dont {avec_pistes} avec pistes, {len(texte.encode()) // 1024} Ko")
+
+
+if __name__ == "__main__":
+    main()

@@ -108,7 +108,30 @@ async function nearest(kind, loc, n) {
   return []
 }
 
-// Pistes saisies à la main : prioritaires sur la base NOAA (complète-la si un terrain manque)
+// ---------- Fichier des terrains français ----------
+// Coordonnées et pistes (caps vrais), refait par GitHub le 1er et le 16 du mois.
+// Copie gardée sur l'appareil pour le hors ligne, retéléchargée quand elle a plus de 7 jours.
+const TERRAINS_URL = "https://raw.githubusercontent.com/Nehiios/widgets-metar/main/terrains.json"
+let terrainsPromise = null
+const getTerrains = () => terrainsPromise || (terrainsPromise = loadTerrains())
+async function loadTerrains() {
+  const path = P("terrains_fr.json")
+  let saved = null
+  try { if (fm.fileExists(path)) saved = JSON.parse(fm.readString(path)) } catch (e) {}
+  if (saved && Date.now() - saved.recu < 7 * 86400000) return saved.terrains
+  try {
+    const req = new Request(TERRAINS_URL)
+    req.timeoutInterval = 8
+    const { maj, terrains } = await req.loadJSON()
+    if (!terrains || !Object.keys(terrains).length) throw new Error("Fichier des terrains illisible")
+    try { fm.writeString(path, JSON.stringify({ recu: Date.now(), maj, terrains })) } catch (e) {}
+    return terrains
+  } catch (e) {
+    return saved ? saved.terrains : {} // sans fichier : on passe par la base NOAA
+  }
+}
+
+// Pistes saisies à la main : prioritaires sur le fichier des terrains et la base NOAA
 // Format : "QFU1/QFU2", plusieurs pistes séparées par une virgule, ex. "05L/23R, 05R/23L"
 const RUNWAYS_MANUAL = {
   LFPM: "10/28",
@@ -129,6 +152,8 @@ function parseRunwayIds(list) {
 // Pistes d'un terrain (mises en cache : ça ne change quasiment jamais)
 async function getRunways(icao) {
   if (RUNWAYS_MANUAL[icao]) return parseRunwayIds(RUNWAYS_MANUAL[icao].split(",").map(s => s.trim()))
+  const terrain = (await getTerrains())[icao]
+  if (terrain && terrain.pistes.length) return terrain.pistes.map(([name, hdg]) => ({ name, hdg }))
 
   const path = P("runways_cache_v2.json")
   let cache = {}
@@ -209,7 +234,7 @@ async function getWidgetData() {
   }
 }
 
-// Coordonnées saisies à la main (degrés décimaux) : prioritaires sur la base NOAA.
+// Coordonnées saisies à la main (degrés décimaux) : prioritaires sur le fichier des terrains et la base NOAA.
 // Pour ajouter un terrain : une ligne  ICAO: [latitude, longitude],
 const COORDS_MANUAL = {
   LFTF: [43.2475, 6.1272], // Cuers-Pierrefeu (VAC : 43°14'51"N 006°07'38"E)
@@ -218,6 +243,8 @@ const COORDS_MANUAL = {
 // Coordonnées d'un terrain à partir de son code
 async function getAirportPos(icao) {
   if (COORDS_MANUAL[icao]) return { latitude: COORDS_MANUAL[icao][0], longitude: COORDS_MANUAL[icao][1] }
+  const terrain = (await getTerrains())[icao]
+  if (terrain) return { latitude: terrain.lat, longitude: terrain.lon }
   try {
     const req = new Request(`https://aviationweather.gov/api/data/airport?ids=${icao}&format=json`)
     req.timeoutInterval = 20
@@ -1172,7 +1199,7 @@ function buildHTML(d) {
 // Supprime les dernières données mémorisées (position, bulletins du widget, pistes).
 // Le dernier code OACI saisi est conservé.
 function clearCache() {
-  for (const n of ["metar_last_location.json", "metar_taf_nearest.json", "metar_choix_widget.json", "runways_cache_v2.json"]) {
+  for (const n of ["metar_last_location.json", "metar_taf_nearest.json", "metar_choix_widget.json", "runways_cache_v2.json", "terrains_fr.json"]) {
     try { if (fm.fileExists(P(n))) fm.remove(P(n)) } catch (e) {}
   }
 }
