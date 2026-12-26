@@ -223,6 +223,7 @@ async function getWidgetData() {
   try {
     const loc = await getLocation()
     const metars = await nearest("metar", loc, 1)
+    await Promise.all(metars.map(async m => { m._rwys = await getRunways(m.icaoId) }))
     const data = { metars, tafs: [] }
     try { fm.writeString(cache, JSON.stringify(data)) } catch (e) {}
     return { ...data, stale: false }
@@ -717,6 +718,65 @@ function friseWidget(w, t, width) {
   txt(row, `+${FRISE_H}h`, 9, SUB)
 }
 
+// Couleur de texte par catégorie, lisible en clair comme en sombre
+const CAT_TXT = {
+  MVFR: Color.dynamic(new Color("#1f69a6"), new Color("#6db8f2")),
+  IFR: Color.dynamic(new Color("#c0392b"), new Color("#ff8a7a")),
+  LIFR: Color.dynamic(new Color("#9426a8"), new Color("#e08cf0")),
+}
+
+// Mini-dessin des pistes, nord en haut : pistes, et flèche d'où vient le vent (cercle en pointillés si VRB).
+// Une image ne suit pas le mode sombre : couleurs choisies pour les deux fonds.
+const RWY_IMG = 40
+function rwyImage(m) {
+  const ends = m._rwys || []
+  if (!ends.length) return null
+  const x = crosswind(m) || {}, r = Math.PI / 180, C = RWY_IMG / 2, RING = C - 1.5
+  const placed = ends.filter(e => typeof e.x === "number")
+  let pts
+  if (placed.length >= 4 && (!x.rwy || placed.some(e => e.name === x.rwy))) pts = placed
+  else { // positions inconnues : piste retenue seule, ou toutes croisées au centre s'il n'y en a pas
+    const i = ends.findIndex(e => e.name === x.rwy)
+    pts = (i < 0 ? ends : ends.slice(i - i % 2, i - i % 2 + 2)).map(e => ({ ...e, x: -Math.sin(e.hdg * r), y: -Math.cos(e.hdg * r) }))
+  }
+  const xs = pts.map(e => e.x), ys = pts.map(e => e.y)
+  const cx = (Math.min(...xs) + Math.max(...xs)) / 2, cy = (Math.min(...ys) + Math.max(...ys)) / 2
+  const k = 11.5 / Math.max(...pts.map(e => Math.hypot(e.x - cx, e.y - cy)))
+  const at = e => new Point(C + (e.x - cx) * k, C - (e.y - cy) * k)
+
+  const g = new DrawContext()
+  g.size = new Size(RWY_IMG, RWY_IMG)
+  g.opaque = false
+  g.respectScreenScale = true
+  const line = (list, width, color) => {
+    const p = new Path()
+    p.move(list[0])
+    list.slice(1).forEach(q => p.addLine(q))
+    g.addPath(p)
+    g.setStrokeColor(color)
+    g.setLineWidth(width)
+    g.strokePath()
+  }
+  const polar = (d, rad) => new Point(C + rad * Math.sin(d * r), C - rad * Math.cos(d * r))
+  const ORANGE = new Color("#e67e22")
+  if (x.vrb) for (let d = 0; d < 360; d += 30) line([polar(d, RING), polar(d + 8, RING), polar(d + 16, RING)], 2, ORANGE)
+  else {
+    g.setStrokeColor(new Color("#8e8e93", 0.5))
+    g.setLineWidth(1)
+    g.strokeEllipse(new Rect(C - RING, C - RING, 2 * RING, 2 * RING))
+  }
+  const pairs = []
+  for (let i = 0; i + 1 < pts.length; i += 2) pairs.push([pts[i], pts[i + 1]])
+  const on = p => !x.rwy || p.some(e => e.name === x.rwy)
+  pairs.sort((p, q) => on(p) - on(q)) // la piste retenue passe au-dessus
+  for (const p of pairs) line(p.map(at), on(p) && x.rwy ? 4 : 2.5, new Color("#7d8796", on(p) ? 1 : 0.45))
+  if (x.rwy) {
+    const d = m.wdir, tip = polar(d, 12.5), rad = Math.hypot(12.5 + 4, 4), da = Math.atan2(4, 12.5 + 4) / r
+    line([polar(d, C - 0.5), tip], 2.5, ORANGE)
+    line([polar(d - da, rad), tip, polar(d + da, rad)], 2.5, ORANGE)
+  }
+  return g.getImage()
+}
 function buildWidget(d) {
   const w = new ListWidget()
   w.backgroundColor = BG
@@ -739,8 +799,20 @@ function buildWidget(d) {
   const age = ageMin(m)
   const ageColor = d.stale || age > 75 ? new Color("#e67e22") : SUB
 
-  txt(w, m.icaoId, 30, FG, "bold")
-  w.addSpacer(7)
+  // Lignes réparties sur toute la hauteur ; écarts fixes sur les iPad au petit widget moins haut (155 points)
+  const { width, height } = Device.screenSize()
+  const compact = Device.isPad() && Math.min(width, height) < 1000
+  const gap = () => compact ? w.addSpacer(5) : w.addSpacer()
+
+  const top = w.addStack()
+  top.centerAlignContent()
+  txt(top, m.icaoId, 30, FG, "bold")
+  const plan = rwyImage(m)
+  if (plan) {
+    top.addSpacer()
+    top.addImage(plan).imageSize = new Size(RWY_IMG, RWY_IMG)
+  }
+  gap()
 
   // Catégorie + distance · altitude
   const row = w.addStack()
@@ -750,7 +822,7 @@ function buildWidget(d) {
   const sub = d.stale ? "⚠️ " + staleLabel(d) : [distTxt(m), elevFt(m)].filter(Boolean).join(" · ")
   txt(row, sub, 10, d.stale ? new Color("#e67e22") : SUB).lineLimit = 1
 
-  w.addSpacer(12)
+  gap()
 
   // Vent + QNH
   const qnh = m.altim ? `Q${Math.round(m.altim)}` : ""
@@ -758,14 +830,26 @@ function buildWidget(d) {
   wt.lineLimit = 1
   wt.minimumScaleFactor = 0.7
 
-  // Alerte brouillard, sinon fin / début du jour aéronautique
-  const corner = cornerInfo(m)
-  if (corner) {
-    w.addSpacer(8)
-    txt(w, corner.text, 10, corner.color, "semibold").lineLimit = 1
+  // Vent sur la meilleure piste (rien par vent calme ou VRB : la ligne du vent le dit déjà)
+  const x = crosswind(m)
+  if (x && x.rwy) {
+    gap()
+    const xt = txt(w, xwindText(m, true).replace("🛬 ", ""), 10, SUB)
+    xt.lineLimit = 1
+    xt.minimumScaleFactor = 0.7
   }
 
-  w.addSpacer(8)
+  // Visibilité et plafond ; la valeur qui dégrade la catégorie en prend la couleur
+  gap()
+  const c = ceilingFt(m)
+  const col = k => cat !== "VFR" && k === cat && CAT_TXT[cat] ? CAT_TXT[cat] : FG
+  const vc = w.addStack()
+  const part = (s, color) => { const p = txt(vc, s, 11, color, "semibold"); p.lineLimit = 1; p.minimumScaleFactor = 0.7 }
+  part(`👁 ${visText(m)}`, col(catFrom(null, visSM(m))))
+  vc.addSpacer(8)
+  part(`☁️ ${c !== null ? c + " ft" : noCloudData(m) ? "non mesuré" : "aucun"}`, col(catFrom(c, null)))
+
+  w.addSpacer()
   // « il y a … » en direct (mis à jour par iOS)
   const ageRow = w.addStack()
   ageRow.centerAlignContent()
@@ -776,9 +860,9 @@ function buildWidget(d) {
   live.textColor = ageColor
   live.lineLimit = 1
   live.minimumScaleFactor = 0.7
-
-  w.addSpacer()
-  txt(w, "Toucher : choisir un terrain", 9, SUB)
+  // À droite : alerte brouillard, sinon fin / début du jour aéronautique
+  const corner = cornerInfo(m)
+  if (corner) txt(ageRow, corner.text, 10, corner.color, "semibold").lineLimit = 1
   return w
 }
 
