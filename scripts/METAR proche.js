@@ -14,7 +14,9 @@ const REFRESH_MIN = 5   // iOS décide en dernier ressort (souvent 5 à 15 min)
 const LIST_N = 3        // nombre de stations affichées autour d'un terrain sans METAR
 
 const HEX = { VFR: "#2ecc71", MVFR: "#3498db", IFR: "#e74c3c", LIFR: "#c039d6", "?": "#8e8e93" }
-const COLORS = Object.fromEntries(Object.entries(HEX).map(([k, v]) => [k, new Color(v)]))
+// La nuit : mêmes couleurs assombries (60 % de la couleur, 40 % de #15181d)
+const HEX_NIGHT = Object.fromEntries(Object.entries(HEX).map(([k, v]) => [k,
+  "#" + [1, 3, 5].map((i, n) => Math.round(parseInt(v.slice(i, i + 2), 16) * 0.6 + [21, 24, 29][n] * 0.4).toString(16).padStart(2, "0")).join("")]))
 const CAT_RANK = { "?": -1, VFR: 0, MVFR: 1, IFR: 2, LIFR: 3 }
 const BG = Color.dynamic(new Color("#f4f6f9"), new Color("#15181d"))
 const FG = Color.dynamic(new Color("#111111"), new Color("#f2f2f2"))
@@ -498,12 +500,12 @@ function txt(stack, s, size, color, style = "regular") {
   t.textColor = color
   return t
 }
-function badge(stack, label, color) {
+function badge(stack, label, { bg, fg }) {
   const b = stack.addStack()
-  b.backgroundColor = color
+  b.backgroundColor = new Color(bg)
   b.cornerRadius = 5
   b.setPadding(2, 6, 2, 6)
-  txt(b, label, 10, Color.white(), "bold")
+  txt(b, label, 10, new Color(fg), "bold")
 }
 
 function buildWidget(d) {
@@ -529,7 +531,7 @@ function buildWidget(d) {
   head.centerAlignContent()
   txt(head, m.icaoId, fam === "small" ? 18 : 20, FG, "bold")
   head.addSpacer(6)
-  badge(head, cat, new Color(BADGE[cat] || BADGE["?"]))
+  badge(head, cat, badgeColors(m, cat))
   head.addSpacer(8)
   // « il y a … » mis à jour en direct par iOS, sans relancer le script
   const ageColor = d.stale || age > 75 ? new Color("#e67e22") : SUB
@@ -595,7 +597,13 @@ function buildWidget(d) {
 // ---------- Vue détaillée (dans l'app) ----------
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]))
 
-const BADGE = { VFR: "#1a7a43", MVFR: "#1f69a6", IFR: "#c0392b", LIFR: "#9426a8", "?": "#66666b" }
+// Couleurs du badge de catégorie, accordées à la frise TAF : claires de jour (texte noir), foncées de nuit (texte blanc).
+// Comme pour la première case de la frise, c'est le milieu de l'heure en cours qui décide.
+function badgeColors(x, cat) {
+  const mid = Math.floor(Date.now() / 3600000) * 3600 + 1800
+  const night = nightRanges(x.lat, x.lon, mid, mid + 1).length > 0
+  return { bg: (night ? HEX_NIGHT : HEX)[cat] || HEX["?"], fg: night ? "#ffffff" : "#000000" }
+}
 // Plan des pistes à leur vraie place (nord en haut), quand le fichier des terrains donne la position
 // d'au moins deux pistes. La piste retenue est en foncé, les autres en clair ; sans piste retenue
 // (best absent), toutes au même niveau. Sinon : null.
@@ -692,14 +700,14 @@ function rwySVG(m) {
 }
 
 function metarCard(m, place, age, chart) {
-  const cat = flightCat(m), c = ceilingFt(m), xw = xwindText(m)
+  const cat = flightCat(m), c = ceilingFt(m), xw = xwindText(m), bc = badgeColors(m, cat)
   // La ou les valeurs qui dégradent la catégorie prennent sa couleur
   const bad = k => cat !== "VFR" && cat !== "?" && k === cat
   const num = v => typeof v === "number" ? `${v}°` : "–"
   const cell = (l, t, on) => `<div${on ? ` style="color:var(--c${cat})"` : ""}><i>${l}</i><b>${esc(t)}</b></div>`
   const fog = fogTag(m).replace(/^ · /, "")
   return `<div class="card">
-    <div class="h"><b>${esc(m.icaoId)}</b><span class="b" style="background:${BADGE[cat] || BADGE["?"]}">${cat}</span><span class="age">${age}</span></div>
+    <div class="h"><b>${esc(m.icaoId)}</b><span class="b" style="background:${bc.bg};color:${bc.fg}">${cat}</span><span class="age">${age}</span></div>
     <p class="s">${place}</p>
     <div class="top"><div class="g">
       ${cell("Vent", windText(m))}${cell("Visibilité", visText(m), bad(catFrom(null, visSM(m))))}

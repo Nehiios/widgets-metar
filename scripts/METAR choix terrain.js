@@ -18,6 +18,9 @@ const FRISE_H = 12      // nombre d'heures de la frise TAF
 const CEIL_H = 12       // nombre d'heures du graphique de plafond du TAF
 
 const HEX = { VFR: "#2ecc71", MVFR: "#3498db", IFR: "#e74c3c", LIFR: "#c039d6", "?": "#8e8e93" }
+// La nuit : mêmes couleurs assombries (60 % de la couleur, 40 % de #15181d)
+const HEX_NIGHT = Object.fromEntries(Object.entries(HEX).map(([k, v]) => [k,
+  "#" + [1, 3, 5].map((i, n) => Math.round(parseInt(v.slice(i, i + 2), 16) * 0.6 + [21, 24, 29][n] * 0.4).toString(16).padStart(2, "0")).join("")]))
 const CAT_RANK = { "?": -1, VFR: 0, MVFR: 1, IFR: 2, LIFR: 3 }
 const BG = Color.dynamic(new Color("#f4f6f9"), new Color("#15181d"))
 const FG = Color.dynamic(new Color("#111111"), new Color("#f2f2f2"))
@@ -665,18 +668,16 @@ function txt(stack, s, size, color, style = "regular") {
   t.textColor = color
   return t
 }
-function badge(stack, label, color) {
+function badge(stack, label, { bg, fg }) {
   const b = stack.addStack()
-  b.backgroundColor = color
+  b.backgroundColor = new Color(bg)
   b.cornerRadius = 5
   b.setPadding(2, 6, 2, 6)
-  txt(b, label, 10, Color.white(), "bold")
+  txt(b, label, 10, new Color(fg), "bold")
 }
 
 // Frise TAF dans le widget : une case par heure, liseré du haut = TEMPO/PROB plus défavorable,
 // teinte assombrie = nuit, heures UTC sous la frise toutes les 4 h (au début de la case)
-const HEX_NIGHT = Object.fromEntries(Object.entries(HEX).map(([k, v]) => [k, // 60 % de la couleur, 40 % de #15181d
-  "#" + [1, 3, 5].map((i, n) => Math.round(parseInt(v.slice(i, i + 2), 16) * 0.6 + [21, 24, 29][n] * 0.4).toString(16).padStart(2, "0")).join("")]))
 function friseWidget(w, t, width) {
   const tl = tafTimeline(t)
   const row = w.addStack()
@@ -817,7 +818,7 @@ function buildWidget(d) {
   // Catégorie + distance · altitude
   const row = w.addStack()
   row.centerAlignContent()
-  badge(row, cat, new Color(BADGE[cat] || BADGE["?"]))
+  badge(row, cat, badgeColors(m, cat))
   row.addSpacer(6)
   const sub = d.stale ? "⚠️ " + staleLabel(d) : [distTxt(m), elevFt(m)].filter(Boolean).join(" · ")
   txt(row, sub, 10, d.stale ? new Color("#e67e22") : SUB).lineLimit = 1
@@ -932,9 +933,10 @@ function friseHTML(t) {
   const cells = tl.map((h, i) => {
     const lbl = String(h.time.getUTCHours()).padStart(2, "0")
     const night = inRanges(nights, h.time.getTime() / 1000 + 1800)
-    return `<div class="fc${night ? " night" : ""}">
-      <div class="ft" style="background:${h.tempo ? HEX[h.tempo] : "transparent"}"></div>
-      <div class="fb" style="background:${h.base === "?" ? "var(--empty)" : HEX[h.base]}"></div>
+    const hex = night ? HEX_NIGHT : HEX
+    return `<div class="fc">
+      <div class="ft" style="background:${h.tempo ? hex[h.tempo] : "transparent"}"></div>
+      <div class="fb" style="background:${h.base === "?" ? "var(--empty)" : hex[h.base]}"></div>
       <div class="fl">${i % 2 === 0 ? lbl + "Z" : ""}</div></div>`
   }).join("")
   return `<div class="frise">${cells}</div>`
@@ -1171,7 +1173,13 @@ function histSVG(hist, m) {
   </svg>`
 }
 
-const BADGE = { VFR: "#1a7a43", MVFR: "#1f69a6", IFR: "#c0392b", LIFR: "#9426a8", "?": "#66666b" }
+// Couleurs du badge de catégorie, accordées à la frise TAF : claires de jour (texte noir), foncées de nuit (texte blanc).
+// Comme pour la première case de la frise, c'est le milieu de l'heure en cours qui décide.
+function badgeColors(x, cat) {
+  const mid = Math.floor(Date.now() / 3600000) * 3600 + 1800
+  const night = nightRanges(x.lat, x.lon, mid, mid + 1).length > 0
+  return { bg: (night ? HEX_NIGHT : HEX)[cat] || HEX["?"], fg: night ? "#ffffff" : "#000000" }
+}
 // Plan des pistes à leur vraie place (nord en haut), quand le fichier des terrains donne la position
 // d'au moins deux pistes. La piste retenue est en foncé, les autres en clair ; sans piste retenue
 // (best absent), toutes au même niveau. Sinon : null.
@@ -1268,14 +1276,14 @@ function rwySVG(m) {
 }
 
 function metarCard(m, place, age, chart) {
-  const cat = flightCat(m), c = ceilingFt(m), xw = xwindText(m)
+  const cat = flightCat(m), c = ceilingFt(m), xw = xwindText(m), bc = badgeColors(m, cat)
   // La ou les valeurs qui dégradent la catégorie prennent sa couleur
   const bad = k => cat !== "VFR" && cat !== "?" && k === cat
   const num = v => typeof v === "number" ? `${v}°` : "–"
   const cell = (l, t, on) => `<div${on ? ` style="color:var(--c${cat})"` : ""}><i>${l}</i><b>${esc(t)}</b></div>`
   const fog = fogTag(m).replace(/^ · /, "")
   return `<div class="card">
-    <div class="h"><b>${esc(m.icaoId)}</b><span class="b" style="background:${BADGE[cat] || BADGE["?"]}">${cat}</span><span class="age">${age}</span></div>
+    <div class="h"><b>${esc(m.icaoId)}</b><span class="b" style="background:${bc.bg};color:${bc.fg}">${cat}</span><span class="age">${age}</span></div>
     <p class="s">${place}</p>
     <div class="top"><div class="g">
       ${cell("Vent", windText(m))}${cell("Visibilité", visText(m), bad(catFrom(null, visSM(m))))}
@@ -1317,7 +1325,6 @@ function buildHTML(d) {
     .fc{flex:1;min-width:0}
     .ft{height:4px;border-radius:2px;margin-bottom:2px}
     .fb{height:14px;border-radius:3px}
-    .fc.night .ft,.fc.night .fb{opacity:.45}
     .fl{font-size:9px;color:var(--sub);margin-top:3px;white-space:nowrap}
     .hist{width:100%;height:auto;margin-top:10px;display:block}
     .hist .ax{font-size:8px;fill:var(--sub);font-family:-apple-system,system-ui}
@@ -1347,7 +1354,7 @@ function buildHTML(d) {
   ${(d.notes || []).map(n => `<p class="stale">${esc(n)}</p>`).join("")}
   <h2>${esc(d.h1)}</h2><div class="cards">${metarCards}</div>
   <h2>${esc(d.h2)}</h2>
-  <div class="legend">${legend}<span>· liseré du haut = TEMPO / PROB</span><span>· teinte atténuée = nuit</span></div>
+  <div class="legend">${legend}<span>· liseré du haut = TEMPO / PROB</span><span>· teinte foncée = nuit</span></div>
   <div class="cards">${tafCards}</div>
   <p style="text-align:center;margin:26px 0 8px"><button id="cc" style="font:inherit;font-size:13px;padding:8px 16px;border-radius:10px;border:1px solid var(--sub);background:transparent;color:var(--sub)">🗑 Vider le cache</button></p>
   <script>
