@@ -724,6 +724,59 @@ const CAT_TXT = {
   IFR: Color.dynamic(new Color("#c0392b"), new Color("#ff8a7a")),
   LIFR: Color.dynamic(new Color("#9426a8"), new Color("#e08cf0")),
 }
+
+// Mini-dessin des pistes, nord en haut : pistes, et flèche d'où vient le vent (cercle en pointillés si VRB).
+// Une image ne suit pas le mode sombre : couleurs choisies pour les deux fonds.
+const RWY_IMG = 40
+function rwyImage(m) {
+  const ends = m._rwys || []
+  if (!ends.length) return null
+  const x = crosswind(m) || {}, r = Math.PI / 180, C = RWY_IMG / 2, RING = C - 1.5
+  const placed = ends.filter(e => typeof e.x === "number")
+  let pts
+  if (placed.length >= 4 && (!x.rwy || placed.some(e => e.name === x.rwy))) pts = placed
+  else { // positions inconnues : piste retenue seule, ou toutes croisées au centre s'il n'y en a pas
+    const i = ends.findIndex(e => e.name === x.rwy)
+    pts = (i < 0 ? ends : ends.slice(i - i % 2, i - i % 2 + 2)).map(e => ({ ...e, x: -Math.sin(e.hdg * r), y: -Math.cos(e.hdg * r) }))
+  }
+  const xs = pts.map(e => e.x), ys = pts.map(e => e.y)
+  const cx = (Math.min(...xs) + Math.max(...xs)) / 2, cy = (Math.min(...ys) + Math.max(...ys)) / 2
+  const k = 11.5 / Math.max(...pts.map(e => Math.hypot(e.x - cx, e.y - cy)))
+  const at = e => new Point(C + (e.x - cx) * k, C - (e.y - cy) * k)
+
+  const g = new DrawContext()
+  g.size = new Size(RWY_IMG, RWY_IMG)
+  g.opaque = false
+  g.respectScreenScale = true
+  const line = (list, width, color) => {
+    const p = new Path()
+    p.move(list[0])
+    list.slice(1).forEach(q => p.addLine(q))
+    g.addPath(p)
+    g.setStrokeColor(color)
+    g.setLineWidth(width)
+    g.strokePath()
+  }
+  const polar = (d, rad) => new Point(C + rad * Math.sin(d * r), C - rad * Math.cos(d * r))
+  const ORANGE = new Color("#e67e22")
+  if (x.vrb) for (let d = 0; d < 360; d += 30) line([polar(d, RING), polar(d + 8, RING), polar(d + 16, RING)], 2, ORANGE)
+  else {
+    g.setStrokeColor(new Color("#8e8e93", 0.5))
+    g.setLineWidth(1)
+    g.strokeEllipse(new Rect(C - RING, C - RING, 2 * RING, 2 * RING))
+  }
+  const pairs = []
+  for (let i = 0; i + 1 < pts.length; i += 2) pairs.push([pts[i], pts[i + 1]])
+  const on = p => !x.rwy || p.some(e => e.name === x.rwy)
+  pairs.sort((p, q) => on(p) - on(q)) // la piste retenue passe au-dessus
+  for (const p of pairs) line(p.map(at), on(p) && x.rwy ? 4 : 2.5, new Color("#7d8796", on(p) ? 1 : 0.45))
+  if (x.rwy) {
+    const d = m.wdir, tip = polar(d, 12.5), rad = Math.hypot(12.5 + 4, 4), da = Math.atan2(4, 12.5 + 4) / r
+    line([polar(d, C - 0.5), tip], 2.5, ORANGE)
+    line([polar(d - da, rad), tip, polar(d + da, rad)], 2.5, ORANGE)
+  }
+  return g.getImage()
+}
 function buildWidget(d) {
   const w = new ListWidget()
   w.backgroundColor = BG
@@ -746,8 +799,15 @@ function buildWidget(d) {
   const age = ageMin(m)
   const ageColor = d.stale || age > 75 ? new Color("#e67e22") : SUB
 
-  txt(w, m.icaoId, 30, FG, "bold")
-  w.addSpacer(4)
+  const top = w.addStack()
+  top.centerAlignContent()
+  txt(top, m.icaoId, 30, FG, "bold")
+  const plan = rwyImage(m)
+  if (plan) {
+    top.addSpacer()
+    top.addImage(plan).imageSize = new Size(RWY_IMG, RWY_IMG)
+  }
+  w.addSpacer(3)
 
   // Catégorie + distance · altitude
   const row = w.addStack()
