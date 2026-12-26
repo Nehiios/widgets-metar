@@ -223,6 +223,7 @@ async function getWidgetData() {
   try {
     const loc = await getLocation()
     const metars = await nearest("metar", loc, 1)
+    await Promise.all(metars.map(async m => { m._rwys = await getRunways(m.icaoId) }))
     const data = { metars, tafs: [] }
     try { fm.writeString(cache, JSON.stringify(data)) } catch (e) {}
     return { ...data, stale: false }
@@ -717,6 +718,12 @@ function friseWidget(w, t, width) {
   txt(row, `+${FRISE_H}h`, 9, SUB)
 }
 
+// Couleur de texte par catégorie, lisible en clair comme en sombre
+const CAT_TXT = {
+  MVFR: Color.dynamic(new Color("#1f69a6"), new Color("#6db8f2")),
+  IFR: Color.dynamic(new Color("#c0392b"), new Color("#ff8a7a")),
+  LIFR: Color.dynamic(new Color("#9426a8"), new Color("#e08cf0")),
+}
 function buildWidget(d) {
   const w = new ListWidget()
   w.backgroundColor = BG
@@ -740,7 +747,7 @@ function buildWidget(d) {
   const ageColor = d.stale || age > 75 ? new Color("#e67e22") : SUB
 
   txt(w, m.icaoId, 30, FG, "bold")
-  w.addSpacer(7)
+  w.addSpacer(4)
 
   // Catégorie + distance · altitude
   const row = w.addStack()
@@ -750,7 +757,7 @@ function buildWidget(d) {
   const sub = d.stale ? "⚠️ " + staleLabel(d) : [distTxt(m), elevFt(m)].filter(Boolean).join(" · ")
   txt(row, sub, 10, d.stale ? new Color("#e67e22") : SUB).lineLimit = 1
 
-  w.addSpacer(12)
+  w.addSpacer(8)
 
   // Vent + QNH
   const qnh = m.altim ? `Q${Math.round(m.altim)}` : ""
@@ -758,14 +765,26 @@ function buildWidget(d) {
   wt.lineLimit = 1
   wt.minimumScaleFactor = 0.7
 
-  // Alerte brouillard, sinon fin / début du jour aéronautique
-  const corner = cornerInfo(m)
-  if (corner) {
-    w.addSpacer(8)
-    txt(w, corner.text, 10, corner.color, "semibold").lineLimit = 1
+  // Vent sur la meilleure piste (rien par vent calme ou VRB : la ligne du vent le dit déjà)
+  const x = crosswind(m)
+  if (x && x.rwy) {
+    w.addSpacer(3)
+    const xt = txt(w, xwindText(m, true).replace("🛬 ", ""), 10, SUB)
+    xt.lineLimit = 1
+    xt.minimumScaleFactor = 0.7
   }
 
-  w.addSpacer(8)
+  // Visibilité et plafond ; la valeur qui dégrade la catégorie en prend la couleur
+  w.addSpacer(3)
+  const c = ceilingFt(m)
+  const col = k => cat !== "VFR" && k === cat && CAT_TXT[cat] ? CAT_TXT[cat] : FG
+  const vc = w.addStack()
+  const part = (s, color) => { const p = txt(vc, s, 11, color, "semibold"); p.lineLimit = 1; p.minimumScaleFactor = 0.7 }
+  part(`👁 ${visText(m)}`, col(catFrom(null, visSM(m))))
+  vc.addSpacer(8)
+  part(`☁️ ${c !== null ? c + " ft" : noCloudData(m) ? "non mesuré" : "aucun"}`, col(catFrom(c, null)))
+
+  w.addSpacer() // la dernière ligne reste en bas
   // « il y a … » en direct (mis à jour par iOS)
   const ageRow = w.addStack()
   ageRow.centerAlignContent()
@@ -776,9 +795,9 @@ function buildWidget(d) {
   live.textColor = ageColor
   live.lineLimit = 1
   live.minimumScaleFactor = 0.7
-
-  w.addSpacer()
-  txt(w, "Toucher : choisir un terrain", 9, SUB)
+  // À droite : alerte brouillard, sinon fin / début du jour aéronautique
+  const corner = cornerInfo(m)
+  if (corner) txt(ageRow, corner.text, 10, corner.color, "semibold").lineLimit = 1
   return w
 }
 
