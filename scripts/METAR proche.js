@@ -597,27 +597,28 @@ const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "
 
 const BADGE = { VFR: "#1a7a43", MVFR: "#1f69a6", IFR: "#c0392b", LIFR: "#9426a8", "?": "#66666b" }
 // Plan des pistes à leur vraie place (nord en haut), quand le fichier des terrains donne la position
-// d'au moins deux pistes. La piste retenue est en foncé, les autres en clair. Sinon : null.
+// d'au moins deux pistes. La piste retenue est en foncé, les autres en clair ; sans piste retenue
+// (best absent), toutes au même niveau. Sinon : null.
 function rwyPlan(m, best) {
   const pos = m._rwys.filter(e => typeof e.x === "number")   // les deux extrémités d'une piste se suivent
-  if (pos.length < 4 || !pos.some(e => e.name === best)) return null
+  if (pos.length < 4 || (best && !pos.some(e => e.name === best))) return null
   const xs = pos.map(e => e.x), ys = pos.map(e => e.y)
   const cx = (Math.min(...xs) + Math.max(...xs)) / 2, cy = (Math.min(...ys) + Math.max(...ys)) / 2
   const k = 23 / Math.max(...pos.map(e => Math.hypot(e.x - cx, e.y - cy)))
   const pts = pos.map(e => ({ name: e.name, x: (e.x - cx) * k, y: (cy - e.y) * k }))
   const pairs = []
   for (let i = 0; i < pts.length; i += 2) pairs.push([pts[i], pts[i + 1]])
-  const isBest = p => p.some(e => e.name === best)
+  const isBest = p => !!best && p.some(e => e.name === best)
   pairs.sort((p, q) => isBest(p) - isBest(q))                // la piste retenue passe au-dessus
   const seg = ([a, b], w, c, extra = "") => `<line x1="${a.x.toFixed(1)}" y1="${a.y.toFixed(1)}" x2="${b.x.toFixed(1)}" y2="${b.y.toFixed(1)}" stroke="${c}" stroke-width="${w}"${extra}/>`
   const strips = pairs.map(p => isBest(p)
     ? seg(p, 8, "var(--card)") + seg(p, 6, "var(--rwy)") + seg(p, 0.9, "#fff", ' stroke-dasharray="3 2.5"')
-    : seg(p, 5, "var(--card)") + seg(p, 3.5, "var(--rwy2)")).join("")
+    : seg(p, 5, "var(--card)") + seg(p, 3.5, best ? "var(--rwy2)" : "var(--rwy)")).join("")
 
   // Numéros au bout des pistes, ou à côté du bout si la place est prise (autre piste, numéro, flèche).
   // Sans place libre, celui d'une piste non retenue est omis.
   const wa = m.wdir * Math.PI / 180
-  const boxes = [{ x: 43 * Math.sin(wa), y: -43 * Math.cos(wa), w: 4, h: 4 }]
+  const boxes = best ? [{ x: 43 * Math.sin(wa), y: -43 * Math.cos(wa), w: 4, h: 4 }] : []
   const dots = pairs.flatMap(([a, b]) => Array.from({ length: 41 }, (_, i) => ({ a, x: a.x + (b.x - a.x) * i / 40, y: a.y + (b.y - a.y) * i / 40 })))
   const free = (b, own) => !boxes.some(q => Math.abs(q.x - b.x) < q.w + b.w + 1 && Math.abs(q.y - b.y) < q.h + b.h + 1)
     && !dots.some(q => q.a !== own && Math.abs(q.x - b.x) < b.w + 1.5 && Math.abs(q.y - b.y) < b.h + 1.5)
@@ -638,22 +639,56 @@ function rwyPlan(m, best) {
   return strips + labels
 }
 
+// Secteur de variation du vent (« 180V240 »), dans le sens horaire. Sinon : null.
+function windSector(m) {
+  const s = /\s(\d{3})V(\d{3})(?=\s|$)/.exec(obsPart(m))
+  return s ? { from: +s[1], to: +s[2], txt: `${s[1]}V${s[2]}` } : null
+}
+
+// Dessin des pistes, nord en haut. La flèche montre d'où vient le vent, plus grande quand il est plus fort ;
+// l'arc orange montre le secteur de variation (cercle entier en pointillés si VRB). Force et secteur sous le dessin.
 function rwySVG(m) {
-  const x = crosswind(m)
-  if (!x || x.calm || x.vrb) return ""
-  const hdg = (m._rwys.find(e => e.name === x.rwy) || {}).hdg
-  const a = parseInt(x.rwy), b = (a + 17) % 36 + 1, two = v => String(v).padStart(2, "0")
-  // orienté nord en haut ; la flèche montre d'où vient le vent
-  const plan = rwyPlan(m, x.rwy)
-  const strips = plan || `<g transform="rotate(${hdg})"><rect x="-6" y="-23" width="12" height="46" rx="1" fill="var(--rwy)"/>
+  const ends = m._rwys || []
+  if (!ends.length) return ""
+  const x = crosswind(m) || {}                              // vide : vent non mesuré
+  const dir = x.rwy ? m.wdir : null, sector = x.rwy ? windSector(m) : null
+  const r = Math.PI / 180, RING = 44
+  // Sans piste retenue (calme, VRB, non mesuré) et sans position connue : pistes croisées au centre, aux bons caps
+  // (une seule par numéro : des parallèles seraient superposées)
+  const placed = ends.filter(e => typeof e.x === "number").length >= 4
+  const crossed = () => ends.filter((e, i) => ends.findIndex(o => parseInt(o.name) === parseInt(e.name)) === i)
+    .map(e => ({ ...e, x: -Math.sin(e.hdg * r), y: -Math.cos(e.hdg * r) }))
+  const plan = rwyPlan(x.rwy || placed ? m : { ...m, _rwys: crossed() }, x.rwy)
+  const main = ends.find(e => e.name === x.rwy) || ends[0]
+  const a = parseInt(main.name), b = (a + 17) % 36 + 1, two = v => String(v).padStart(2, "0")
+  const strips = plan || `<g transform="rotate(${main.hdg})"><rect x="-6" y="-23" width="12" height="46" rx="1" fill="var(--rwy)"/>
       <line y1="-10" y2="10" stroke="#fff" stroke-width="1.2" stroke-dasharray="4 3"/>
       <text y="20.5" text-anchor="middle" font-size="7.5" font-weight="700" fill="#fff">${two(a)}</text>
       <text y="20.5" text-anchor="middle" font-size="7.5" font-weight="700" fill="#fff" transform="rotate(180)">${two(b)}</text></g>`
-  const arrow = plan ? "M0 -48V-39.5M-4.5 -43.5L0 -39L4.5 -43.5" : "M0 -47V-29M-6 -35L0 -28L6 -35"
-  return `<svg class="rw" viewBox="-50 -50 100 100" role="img" aria-label="Piste ${x.rwy}, vent du ${m.wdir}°">
-    <circle r="47" fill="none" stroke="var(--line)"/><line y1="-47" y2="-41" stroke="var(--sub)" stroke-width="1.5"/>
-    ${strips}
-    <g transform="rotate(${m.wdir})"><path d="${arrow}" fill="none" stroke="var(--card)" stroke-width="${plan ? 4.5 : 6}"/><path d="${arrow}" fill="none" stroke="var(--wind)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></g></svg>`
+
+  let wind = ""
+  if (x.vrb) wind = `<circle r="${RING}" fill="none" stroke="var(--wind)" stroke-width="3" stroke-dasharray="5 4.21"/>`
+  if (sector) {
+    const pt = d => `${(RING * Math.sin(d * r)).toFixed(1)} ${(-RING * Math.cos(d * r)).toFixed(1)}`
+    const big = (sector.to - sector.from + 360) % 360 > 180 ? 1 : 0
+    wind += `<path d="M${pt(sector.from)}A${RING} ${RING} 0 ${big} 1 ${pt(sector.to)}" fill="none" stroke="var(--wind)" stroke-width="5" opacity=".45"/>`
+  }
+  if (dir !== null) {
+    // De 5 kt ou moins à 30 kt ou plus : la flèche s'allonge vers l'extérieur et s'épaissit
+    const k = Math.max(0, Math.min(1, (m.wspd - 5) / 25)), f = v => v.toFixed(1)
+    const tip = -38.5, h = 4 + 2.5 * k
+    const arrow = `M0 ${f(tip - 7.5 - 8.5 * k)}V${tip}M${f(-h)} ${f(tip - h)}L0 ${tip}L${f(h)} ${f(tip - h)}`
+    const w = 2.4 + 1.6 * k
+    wind += `<g transform="rotate(${dir})" fill="none" stroke-linecap="round" stroke-linejoin="round"><path d="${arrow}" stroke="var(--card)" stroke-width="${f(w + 2)}"/><path d="${arrow}" stroke="var(--wind)" stroke-width="${f(w)}"/></g>`
+  }
+  const top = dir === null ? 47 : Math.round(Math.max(47, 58 * Math.cos(dir * r)))   // place pour une flèche venant du nord
+  const gust = m.wgst ? ` G${m.wgst}` : ""
+  const force = x.rwy ? `${m.wspd} kt${gust}` : windText(m)
+  const cap = (y, s, size, c, bold) => `<text y="${y}" text-anchor="middle" font-size="${size}" font-weight="${bold}" fill="var(${c})">${s}</text>`
+  return `<svg class="rw" viewBox="-56 ${-top} 112 ${top + (sector ? 82 : 70)}" role="img" aria-label="${x.rwy ? `Piste ${x.rwy}, vent du ${m.wdir}°, ${force}${sector ? `, variable ${sector.txt}` : ""}` : `Pistes, vent : ${force}`}">
+    <circle r="${RING}" fill="none" stroke="var(--line)"/>${x.vrb ? "" : `<line y1="-${RING}" y2="-38" stroke="var(--sub)" stroke-width="1.5"/>`}
+    ${strips}${wind}
+    ${cap(67, force, 12, x.rwy || x.vrb ? "--wind" : "--sub", 700)}${sector ? cap(79, sector.txt, 10, "--sub", 600) : ""}</svg>`
 }
 
 function metarCard(m, place, age, chart) {
@@ -711,7 +746,7 @@ function buildHTML(d) {
     .g{flex:1;display:grid;grid-template-columns:1.25fr 1fr;gap:10px 12px}
     .g i{display:block;font-style:normal;font-size:12px;color:var(--sub)}
     .g b{font-size:19px;font-weight:650;font-variant-numeric:tabular-nums;white-space:nowrap}
-    .rw{width:104px;flex:none}
+    .rw{width:112px;flex:none}
     .dec{margin-top:12px;line-height:1.55}
     .calm{margin:12px 0 0;padding:9px 12px;border-radius:8px;background:rgba(46,204,113,.16);font-size:13px}
     .frise{margin:12px 2.5% 0 11.875%;gap:2px}.fl{display:none}
