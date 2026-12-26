@@ -850,19 +850,22 @@ function buildWidget(d) {
   part(`☁️ ${c !== null ? c + " ft" : noCloudData(m) ? "non mesuré" : "aucun"}`, col(catFrom(c, null)))
 
   w.addSpacer()
-  // « il y a … » en direct (mis à jour par iOS)
+  // « il y a … » en direct (mis à jour par iOS, avec les secondes : « 10 min, 33 secs »), en 9 pour tenir sur la ligne
   const ageRow = w.addStack()
   ageRow.centerAlignContent()
-  txt(ageRow, "il y a ", 10, ageColor)
+  txt(ageRow, "il y a ", 9, ageColor)
   const live = ageRow.addDate(m.obsTime ? new Date(m.obsTime * 1000) : new Date(m.reportTime))
   live.applyRelativeStyle()
-  live.font = Font.systemFont(10)
+  live.font = Font.systemFont(9)
   live.textColor = ageColor
   live.lineLimit = 1
   live.minimumScaleFactor = 0.7
   // À droite : alerte brouillard, sinon fin / début du jour aéronautique
   const corner = cornerInfo(m)
-  if (corner) txt(ageRow, corner.text, 10, corner.color, "semibold").lineLimit = 1
+  if (corner) {
+    ageRow.addSpacer(8)
+    txt(ageRow, corner.text, 9, corner.color, "semibold").lineLimit = 1
+  }
   return w
 }
 
