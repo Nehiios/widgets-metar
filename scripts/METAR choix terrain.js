@@ -799,6 +799,11 @@ function buildWidget(d) {
   const age = ageMin(m)
   const ageColor = d.stale || age > 75 ? new Color("#e67e22") : SUB
 
+  // Lignes réparties sur toute la hauteur ; écarts fixes sur les iPad au petit widget moins haut (155 points)
+  const { width, height } = Device.screenSize()
+  const compact = Device.isPad() && Math.min(width, height) < 1000
+  const gap = () => compact ? w.addSpacer(5) : w.addSpacer()
+
   const top = w.addStack()
   top.centerAlignContent()
   txt(top, m.icaoId, 30, FG, "bold")
@@ -807,7 +812,7 @@ function buildWidget(d) {
     top.addSpacer()
     top.addImage(plan).imageSize = new Size(RWY_IMG, RWY_IMG)
   }
-  w.addSpacer(3)
+  gap()
 
   // Catégorie + distance · altitude
   const row = w.addStack()
@@ -817,7 +822,7 @@ function buildWidget(d) {
   const sub = d.stale ? "⚠️ " + staleLabel(d) : [distTxt(m), elevFt(m)].filter(Boolean).join(" · ")
   txt(row, sub, 10, d.stale ? new Color("#e67e22") : SUB).lineLimit = 1
 
-  w.addSpacer(8)
+  gap()
 
   // Vent + QNH
   const qnh = m.altim ? `Q${Math.round(m.altim)}` : ""
@@ -828,14 +833,14 @@ function buildWidget(d) {
   // Vent sur la meilleure piste (rien par vent calme ou VRB : la ligne du vent le dit déjà)
   const x = crosswind(m)
   if (x && x.rwy) {
-    w.addSpacer(3)
+    gap()
     const xt = txt(w, xwindText(m, true).replace("🛬 ", ""), 10, SUB)
     xt.lineLimit = 1
     xt.minimumScaleFactor = 0.7
   }
 
   // Visibilité et plafond ; la valeur qui dégrade la catégorie en prend la couleur
-  w.addSpacer(3)
+  gap()
   const c = ceilingFt(m)
   const col = k => cat !== "VFR" && k === cat && CAT_TXT[cat] ? CAT_TXT[cat] : FG
   const vc = w.addStack()
@@ -844,7 +849,7 @@ function buildWidget(d) {
   vc.addSpacer(8)
   part(`☁️ ${c !== null ? c + " ft" : noCloudData(m) ? "non mesuré" : "aucun"}`, col(catFrom(c, null)))
 
-  w.addSpacer() // la dernière ligne reste en bas
+  w.addSpacer()
   // « il y a … » en direct (mis à jour par iOS)
   const ageRow = w.addStack()
   ageRow.centerAlignContent()
