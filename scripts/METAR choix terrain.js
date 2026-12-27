@@ -114,22 +114,24 @@ async function nearest(kind, loc, n) {
 // Coordonnées et pistes (caps vrais), refait par GitHub le 1er et le 16 du mois.
 // Copie gardée sur l'appareil pour le hors ligne, retéléchargée quand elle a plus de 7 jours.
 const TERRAINS_URL = "https://raw.githubusercontent.com/Nehiios/widgets-metar/main/terrains.json"
-const TERRAINS_V = 4 // 4 : pistes du SIA, avec seuils décalés et LDA ; une copie plus ancienne est retéléchargée
-let terrainsPromise = null
+const TERRAINS_V = 5 // 5 : avec les seuils décalés, les LDA et la date d'édition du SIA ; une copie plus ancienne est retéléchargée
+let terrainsPromise = null, siaDate = "" // édition du SIA dont viennent les pistes
 const getTerrains = () => terrainsPromise || (terrainsPromise = loadTerrains())
 async function loadTerrains() {
   const path = P("terrains_fr.json")
   let saved = null
   try { if (fm.fileExists(path)) saved = JSON.parse(fm.readString(path)) } catch (e) {}
-  if (saved && saved.v === TERRAINS_V && Date.now() - saved.recu < 7 * 86400000) return saved.terrains
+  if (saved && saved.v === TERRAINS_V && Date.now() - saved.recu < 7 * 86400000) { siaDate = saved.sia; return saved.terrains }
   try {
     const req = new Request(TERRAINS_URL)
     req.timeoutInterval = 8
-    const { maj, terrains } = await req.loadJSON()
+    const { maj, sia, terrains } = await req.loadJSON()
     if (!terrains || !Object.keys(terrains).length) throw new Error("Fichier des terrains illisible")
-    try { fm.writeString(path, JSON.stringify({ v: TERRAINS_V, recu: Date.now(), maj, terrains })) } catch (e) {}
+    try { fm.writeString(path, JSON.stringify({ v: TERRAINS_V, recu: Date.now(), maj, sia, terrains })) } catch (e) {}
+    siaDate = sia
     return terrains
   } catch (e) {
+    siaDate = saved ? saved.sia : ""
     return saved ? saved.terrains : {} // sans fichier : on passe par la base NOAA
   }
 }
@@ -155,7 +157,7 @@ function parseRunwayIds(list) {
 async function getRunways(icao) {
   if (RUNWAYS_MANUAL[icao]) return parseRunwayIds(RUNWAYS_MANUAL[icao].split(",").map(s => s.trim()))
   const terrain = (await getTerrains())[icao]
-  if (terrain && terrain.pistes.length) return terrain.pistes.map(([name, hdg, x, y, len, srf, dthr, lda]) => ({ name, hdg, x, y, len, srf, dthr, lda }))
+  if (terrain && terrain.pistes.length) return terrain.pistes.map(([name, hdg, x, y, len, srf, dthr, lda]) => ({ name, hdg, x, y, len, srf, dthr, lda, sia: lda === undefined ? undefined : siaDate }))
 
   const path = P("runways_cache_v2.json")
   let cache = {}
@@ -1640,11 +1642,13 @@ function rwyTable(m, rows, w, top, room) {
     const a = cells(w, w.wspd, e.hdg, " kt"), b = top ? cells(top, windForce(top), e.hdg, "") : ["", ""]
     const em = t => room ? `<em>${t || "&nbsp;"}</em>` : ""
     const info = [e.len ? e.len + " m" : "", e.srf || ""].filter(Boolean).join(" · ")
-    // Longueur utilisable à l'atterrissage publiée (LDA), seulement si elle diffère ; à défaut, le seuil décalé
-    const land = e.lda && e.lda !== e.len ? `LDA ${e.lda} m` : e.dthr && !e.lda ? `seuil décalé ${e.dthr} m` : ""
+    // Longueur utilisable à l'atterrissage publiée (LDA), seulement si elle diffère ; à défaut, le seuil décalé. 0 : pas d'atterrissage dans ce sens
+    const land = e.lda === 0 ? "pas d'atterrissage" : e.lda && e.lda !== e.len ? `LDA ${e.lda} m` : e.dthr && !e.lda ? `seuil décalé ${e.dthr} m` : ""
     return `<div class="rl${e.name === best ? " on" : ""}"><div><b>${esc(e.name)}</b><small>${esc(info)}${land ? `${info ? "<br>" : ""}<b>${land}</b>` : ""}</small></div><div><span>${a[0]}</span>${em(b[0])}</div><div><span>${a[1]}</span>${em(b[1])}</div></div>`
   }
-  return `<div class="rt"><div class="rl th"><div>Piste</div><div>Dans l'axe</div><div>Travers</div></div>${rows.map(line).join("")}${m._rwys.some(e => e.lda && e.lda !== e.len) ? `<p class="ld">LDA : longueur utilisable à l'atterrissage</p>` : ""}${room ? `<p>${top ? `En orange : ${esc(top.name)}` : "&nbsp;"}</p>` : ""}</div>`
+  const lda = m._rwys.some(e => e.lda && e.lda !== e.len), sia = (m._rwys.find(e => e.sia) || {}).sia
+  const notes = [lda ? "LDA : longueur utilisable à l'atterrissage" : "", sia ? `Pistes : SIA, ${sia.split("-").reverse().join("/")}` : ""].filter(Boolean).join(" · ")
+  return `<div class="rt"><div class="rl th"><div>Piste</div><div>Dans l'axe</div><div>Travers</div></div>${rows.map(line).join("")}${notes ? `<p class="ld">${esc(notes)}</p>` : ""}${room ? `<p>${top ? `En orange : ${esc(top.name)}` : "&nbsp;"}</p>` : ""}</div>`
 }
 
 // Curseur d'heure : vent relevé en trait plein, prévu en pointillés, hachures = jusqu'au plus fort des TEMPO, PROB ou rafales prévues

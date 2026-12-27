@@ -110,7 +110,7 @@ async function nearest(kind, loc, n) {
 // Coordonnées et pistes (caps vrais), refait par GitHub le 1er et le 16 du mois.
 // Copie gardée sur l'appareil pour le hors ligne, retéléchargée quand elle a plus de 7 jours.
 const TERRAINS_URL = "https://raw.githubusercontent.com/Nehiios/widgets-metar/main/terrains.json"
-const TERRAINS_V = 4 // 4 : pistes du SIA, avec seuils décalés et LDA ; une copie plus ancienne est retéléchargée
+const TERRAINS_V = 5 // 5 : avec les seuils décalés, les LDA et la date d'édition du SIA ; une copie plus ancienne est retéléchargée
 let terrainsPromise = null
 const getTerrains = () => terrainsPromise || (terrainsPromise = loadTerrains())
 async function loadTerrains() {
@@ -121,9 +121,9 @@ async function loadTerrains() {
   try {
     const req = new Request(TERRAINS_URL)
     req.timeoutInterval = 8
-    const { maj, terrains } = await req.loadJSON()
+    const { maj, sia, terrains } = await req.loadJSON()
     if (!terrains || !Object.keys(terrains).length) throw new Error("Fichier des terrains illisible")
-    try { fm.writeString(path, JSON.stringify({ v: TERRAINS_V, recu: Date.now(), maj, terrains })) } catch (e) {}
+    try { fm.writeString(path, JSON.stringify({ v: TERRAINS_V, recu: Date.now(), maj, sia, terrains })) } catch (e) {}
     return terrains
   } catch (e) {
     return saved ? saved.terrains : {} // sans fichier : on passe par la base NOAA
