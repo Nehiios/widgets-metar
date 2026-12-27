@@ -191,7 +191,7 @@ async function attachHistory(metars) {
       const v = visSM(x)
       const vis = cavok || String(x.visib).includes("+") ? 10 : v === null ? null : Math.min(10, v * 1.609)
       const c = ceilingFt(x)
-      return { t: x.obsTime, vis, ceil: c === null ? 5000 : Math.min(5000, c), noCeil: c === null || c > 5000, unk: noCloudData(x) }
+      return { t: x.obsTime, vis, ceil: c === null ? 5000 : Math.min(5000, c), noCeil: c === null || c > 5000, unk: noCloudData(x), wdir: x.wdir, wspd: x.wspd, wgst: x.wgst }
     })
   await Promise.all(metars.map(async m => {
     m._hist = []
@@ -942,6 +942,26 @@ function friseHTML(t) {
   return `<div class="frise">${cells}</div>`
 }
 
+// Étiquettes TEMPO / PROB au-dessus d'un graphique de TAF : texte au-dessus d'un trait qui couvre la période,
+// une ligne de plus dès que deux se toucheraient. h : hauteur à ajouter en haut du graphique.
+function tagBand(tags, right) {
+  const TAG_H = 13, rows = []
+  for (const g of tags.sort((p, q) => p.x - q.x || q.end - p.end)) {
+    const w = g.txt.length * 6.2                            // largeur prudente, pour le plus petit écran
+    g.tx = Math.min(g.x, right - w)
+    g.row = rows.findIndex(end => g.tx >= end - 0.1)
+    if (g.row < 0) g.row = rows.push(0) - 1
+    rows[g.row] = Math.max(g.end, g.tx + w + 5)
+  }
+  const h = rows.length * TAG_H
+  const svg = tags.map(g => {
+    const y = 8 - h + (g.row + 1) * TAG_H
+    return `<text x="${g.tx.toFixed(1)}" y="${y}" class="ax" style="fill:${g.fill}">${g.txt}</text>`
+      + `<line x1="${g.x.toFixed(1)}" x2="${g.end.toFixed(1)}" y1="${y + 3}" y2="${y + 3}" stroke="${g.col}" stroke-width="2"${g.prob ? ' stroke-dasharray="2 2"' : ""}/>`
+  }).join("")
+  return { h, svg }
+}
+
 // Graphique du plafond prévu par le TAF sur CEIL_H heures :
 // ligne pleine = prévision de base (FM, BECMG en rampe), zone colorée = TEMPO, zone claire = PROB
 function tafCeilSVG(t) {
@@ -1005,9 +1025,9 @@ function tafCeilSVG(t) {
   }
 
   // Fond coloré par catégorie (seuils de plafond)
-  const band = (ya, yb2, cat) => `<rect x="${L}" y="${Math.min(ya, yb2)}" width="${W - L - R}" height="${Math.abs(yb2 - ya)}" fill="${HEX[cat]}" opacity=".2"/>`
+  const zone = (ya, yb2, cat) => `<rect x="${L}" y="${Math.min(ya, yb2)}" width="${W - L - R}" height="${Math.abs(yb2 - ya)}" fill="${HEX[cat]}" opacity=".2"/>`
   const bands = [[0, 500, "LIFR"], [500, 1000, "IFR"], [1000, 3000, "MVFR"], [3000, 5000, "VFR"]]
-    .filter(([a]) => a < CMAX).map(([a, b, c]) => band(yCeil(a), yCeil(Math.min(b, CMAX)), c)).join("")
+    .filter(([a]) => a < CMAX).map(([a, b, c]) => zone(yCeil(a), yCeil(Math.min(b, CMAX)), c)).join("")
     + `<rect x="${L}" y="${yNoCeil - 5}" width="${W - L - R}" height="10" fill="${HEX.VFR}" opacity=".15"/>`
 
   // Zones TEMPO / PROB : entre la ligne de base et le plafond annoncé, là où il est plus bas
@@ -1031,7 +1051,7 @@ function tafCeilSVG(t) {
       pats.add(pid)
       patDefs += `<pattern id="${pid}" width="4" height="4" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="4" height="4" fill="${col}" opacity=".3"/><line x1="0" y1="0" x2="0" y2="4" stroke="${col}" stroke-width="2"/></pattern>`
     }
-    if (runs.some(r => r.length > 1)) tags.push({ x: X(a), end: X(b), prob: x.prob, col, cat: catFrom(x.c, null), txt: `${x.prob ? "P" + x.prob : "TEMPO"} ${x.c}` })
+    if (runs.some(r => r.length > 1)) tags.push({ x: X(a), end: X(b), prob: x.prob, col, fill: `var(--c${catFrom(x.c, null)},var(--fg))`, txt: `${x.prob ? "P" + x.prob : "TEMPO"} ${x.c}` })
     for (const r of runs) {
       if (r.length < 2) continue
       const top = r.map(q => `${q.x.toFixed(1)},${q.yBase.toFixed(1)}`)
@@ -1041,21 +1061,7 @@ function tafCeilSVG(t) {
     }
   }
 
-  // Étiquettes : plafond annoncé au-dessus d'un trait qui couvre la période, une ligne de plus dès que deux se toucheraient
-  const TAG_H = 13, rows = []
-  for (const g of tags.sort((p, q) => p.x - q.x || q.end - p.end)) {
-    const w = g.txt.length * 6.2                            // largeur prudente, pour le plus petit écran
-    g.tx = Math.min(g.x, W - R - w)
-    g.row = rows.findIndex(end => g.tx >= end - 0.1)
-    if (g.row < 0) g.row = rows.push(0) - 1
-    rows[g.row] = Math.max(g.end, g.tx + w + 5)
-  }
-  const tagsH = rows.length * TAG_H, titleY = 8 - tagsH     // la bande s'ajoute en haut, le graphique ne bouge pas
-  const tagBand = tags.map(g => {
-    const y = titleY + (g.row + 1) * TAG_H
-    return `<text x="${g.tx.toFixed(1)}" y="${y}" class="ax" style="fill:var(--c${g.cat},var(--fg))">${g.txt}</text>`
-      + `<line x1="${g.x.toFixed(1)}" x2="${g.end.toFixed(1)}" y1="${y + 3}" y2="${y + 3}" stroke="${g.col}" stroke-width="2"${g.prob ? ' stroke-dasharray="2 2"' : ""}/>`
-  }).join("")
+  const band = tagBand(tags, W - R), titleY = 8 - band.h  // la bande s'ajoute en haut, le graphique ne bouge pas
 
   // Ligne de base : pleine, en pointillés quand elle rejoint ou quitte « sans plafond »
   let line = ""
@@ -1088,13 +1094,127 @@ function tafCeilSVG(t) {
   if (xa - L > 0.5) greyed += `<rect x="${L}" y="${gTop}" width="${(xa - L).toFixed(1)}" height="${gH}" fill="var(--empty)" opacity=".92"/>`
   if (W - R - xb > 0.5) greyed += `<rect x="${xb.toFixed(1)}" y="${gTop}" width="${(W - R - xb).toFixed(1)}" height="${gH}" fill="var(--empty)" opacity=".92"/>`
     + `<text x="${(xb + 4).toFixed(1)}" y="${(y2 + 12).toFixed(1)}" class="ax">fin du TAF</text>`
-  return `<svg class="hist" viewBox="0 ${-tagsH} ${W} ${yb + 16 + tagsH}" role="img" aria-label="Plafond prévu par le TAF sur ${CEIL_H} h">
+  return `<svg class="hist" viewBox="0 ${-band.h} ${W} ${yb + 16 + band.h}" role="img" aria-label="Plafond prévu par le TAF sur ${CEIL_H} h">
     <defs>${patDefs}<clipPath id="${id}"><rect x="${xa.toFixed(1)}" y="${gTop}" width="${Math.max(0, xb - xa).toFixed(1)}" height="${gH}"/></clipPath></defs>
     ${bands}${timeTicks}${ticks}${nightRects}${greyed}
-    ${lbl(L, titleY, "Plafond prévu (ft) · zone = TEMPO, claire = PROB", "start")}${nightR.length ? lbl(W - R, titleY, "▒ nuit", "end") : ""}${lbl(L - 4, yNoCeil + 3, "sans")}${tagBand}
+    ${lbl(L, titleY, "Plafond prévu (ft) · zone = TEMPO, claire = PROB", "start")}${nightR.length ? lbl(W - R, titleY, "▒ nuit", "end") : ""}${lbl(L - 4, yNoCeil + 3, "sans")}${band.svg}
     <g clip-path="url(#${id})">${zones}${line}</g>
     <line x1="${nowX.toFixed(1)}" x2="${nowX.toFixed(1)}" y1="${y2}" y2="${yb}" stroke="var(--fg)" stroke-width="1" stroke-dasharray="2 2" opacity=".5"/>
   </svg>`
+}
+
+// ---------- Graphiques de vent ----------
+// Cadre commun : vitesse en trait plein, rafales en orange, flèches = d'où vient le vent (○ = VRB) sous le graphique
+const windNum = v => typeof v === "number"
+function windFrame({ t0, t1, top, title, x, before = "", band = { h: 0, svg: "" }, arrows, draw, label }) {
+  const W = 320, L = 38, R = 8, PH = 50, T = 16, yb = T + PH
+  const KMAX = [10, 20, 30, 40, 60, 80, 120].find(v => v >= top * 1.1) || 160
+  const X = t => L + (Math.max(t0, Math.min(t1, t)) - t0) / (t1 - t0) * (W - L - R)
+  const Y = v => T + (1 - Math.min(KMAX, v) / KMAX) * PH
+  const lbl = (px, y, s, anchor = "end") => `<text x="${px}" y="${y}" text-anchor="${anchor}" class="ax">${s}</text>`
+  const ticks = [0, KMAX / 2, KMAX].map(v => lbl(L - 4, Y(v) + 3, v) + `<line x1="${L}" x2="${W - R}" y1="${Y(v)}" y2="${Y(v)}" class="gl"/>`).join("")
+  let hours = ""
+  for (let t = Math.ceil(t0 / 7200) * 7200; t <= t1; t += 7200)
+    hours += `<line x1="${X(t).toFixed(1)}" x2="${X(t).toFixed(1)}" y1="${T}" y2="${yb}" class="gl"/>` + lbl(X(t).toFixed(1), yb + 28, String(new Date(t * 1000).getUTCHours()).padStart(2, "0") + "Z", "middle")
+  const nights = nightRanges(x && x.lat, x && x.lon, t0, t1)
+  const night = nights.map(([a, b]) => `<rect x="${X(a).toFixed(1)}" y="${T}" width="${(X(b) - X(a)).toFixed(1)}" height="${PH}" fill="#000" class="nt"/>`).join("")
+  // Flèches : au moins 16 unités entre deux, la plus récente d'abord ; aucune par vent calme
+  let dirs = "", last = Infinity
+  for (const a of arrows.slice().sort((p, q) => q.t - p.t)) {
+    const px = X(a.t)
+    if (last - px < 16 || !a.s || (a.dir !== "VRB" && !windNum(a.dir))) continue
+    last = px
+    dirs += a.dir === "VRB"
+      ? `<circle cx="${px.toFixed(1)}" cy="${yb + 10}" r="2.6" fill="none" stroke="var(--wind)" stroke-width="1.5"/>`
+      : `<path transform="translate(${px.toFixed(1)} ${yb + 10}) rotate(${a.dir})" d="M0 -5.5V5M-3 1.8L0 5L3 1.8" fill="none" stroke="var(--wind)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>`
+  }
+  const titleY = 8 - band.h
+  return `<svg class="hist" viewBox="0 ${-band.h} ${W} ${yb + 32 + band.h}" role="img" aria-label="${label}">
+    ${hours}${ticks}${night}${before ? before(X, T, PH) : ""}
+    ${lbl(L, titleY, title, "start")}${dirs.includes("<circle") ? lbl(L - 4, yb + 13, "○ VRB") : ""}${nights.length ? lbl(W - R, titleY, "▒ nuit", "end") : ""}${band.svg}
+    ${draw(X, Y)}${dirs}
+  </svg>`
+}
+
+// Vent observé sur HIST_H heures : un point par relevé, un trait orange jusqu'à la rafale
+function windHistSVG(hist, m) {
+  const t1 = Date.now() / 1000, t0 = t1 - HIST_H * 3600
+  const all = (hist || []).filter(h => windNum(h.wspd)), obs = all.filter(h => h.t >= t0)
+  if (obs.length < 2) return ""
+  const prev = all.filter(h => h.t < t0).pop()              // fait démarrer la courbe au bord gauche
+  const edge = prev && obs[0].t - prev.t <= 5400 ? [{ t: t0, wspd: prev.wspd + (obs[0].wspd - prev.wspd) * (t0 - prev.t) / (obs[0].t - prev.t) }] : []
+  const draw = (X, Y) => {
+    const pts = edge.concat(obs)
+    let s = ""
+    for (let i = 1; i < pts.length; i++) if (pts[i].t - pts[i - 1].t <= 5400) // trou dans les relevés : pas de trait
+      s += `<line x1="${X(pts[i - 1].t).toFixed(1)}" y1="${Y(pts[i - 1].wspd).toFixed(1)}" x2="${X(pts[i].t).toFixed(1)}" y2="${Y(pts[i].wspd).toFixed(1)}" stroke="var(--fg)" stroke-width="2" stroke-linecap="round"/>`
+    s += obs.filter(h => h.wgst).map(h => `<path d="M${X(h.t).toFixed(1)} ${Y(h.wspd).toFixed(1)}V${Y(h.wgst).toFixed(1)}M${(X(h.t) - 3).toFixed(1)} ${Y(h.wgst).toFixed(1)}h6" fill="none" stroke="var(--wind)" stroke-width="2"/>`).join("")
+    return s + obs.map(h => `<circle cx="${X(h.t).toFixed(1)}" cy="${Y(h.wspd).toFixed(1)}" r="2.6" fill="var(--fg)" stroke="var(--fg)" stroke-width="1.5"/>`).join("")
+  }
+  return windFrame({ t0, t1, x: m, top: Math.max(...obs.map(h => Math.max(h.wspd, h.wgst || 0))), draw,
+    title: "Vent (kt)" + (obs.some(h => h.wgst) ? " · orange = rafales" : ""), label: `Vent observé sur ${HIST_H} h`,
+    arrows: obs.map(h => ({ t: h.t, dir: h.wdir, s: h.wspd })) })
+}
+
+// Vent prévu par le TAF sur CEIL_H heures : base (FM, BECMG en rampe), TEMPO et PROB en hachures
+function tafWindSVG(t) {
+  const fc = (t.fcsts || []).filter(f => windNum(f.wspd)).sort((a, b) => a.timeFrom - b.timeFrom)
+  const t0 = Math.floor(Date.now() / 3600000) * 3600, t1 = t0 + CEIL_H * 3600
+  const from = Math.max(t0, t.validTimeFrom || t0), to = Math.min(t1, t.validTimeTo || t1)
+  if (to <= from) return ""
+  const isTempo = f => (f.fcstChange === "TEMPO" || f.fcstChange === "PROB" || f.probability) && f.fcstChange !== "FM" && f.fcstChange !== "BECMG"
+  const val = f => ({ s: f.wspd, g: Math.max(f.wspd, f.wgst || 0), dir: f.wdir })
+
+  // Points clés { t, s, g } (g = s sans rafale) et changements de direction
+  const keys = [], turns = []
+  let cur = null
+  for (const f of fc.filter(f => !isTempo(f))) {
+    const v = val(f), bec = f.fcstChange === "BECMG" && cur, end = bec ? becEnd(f) : f.timeFrom
+    if (cur) keys.push({ ...cur, t: f.timeFrom })
+    keys.push({ ...v, t: end })
+    turns.push({ t: (f.timeFrom + end) / 2, dir: v.dir })
+    cur = v
+  }
+  if (!cur) return ""
+  keys.push({ ...cur, t: Math.max(t1, keys[keys.length - 1].t) })
+  const at = tt => {
+    if (tt <= keys[0].t) return keys[0]
+    for (let i = keys.length - 1; i > 0; i--) {
+      const a = keys[i - 1], b = keys[i]
+      if (tt >= a.t && tt <= b.t) { const k = b.t > a.t ? (tt - a.t) / (b.t - a.t) : 1; return { s: a.s + (b.s - a.s) * k, g: a.g + (b.g - a.g) * k } }
+    }
+    return cur
+  }
+  const line = [{ t: from, ...at(from) }, ...keys.filter(k => k.t > from && k.t < to), { t: to, ...at(to - 1) }].map(({ t, s, g }) => ({ t, s, g }))
+  const tempos = fc.filter(isTempo).filter(f => f.timeTo > from && f.timeFrom < to)
+    .map(f => ({ ...val(f), a: Math.max(f.timeFrom, from), b: Math.min(f.timeTo, to), prob: f.probability || (f.fcstChange === "PROB" ? 30 : 0), txt: windText(f) }))
+
+  const pid = `hw-${t.icaoId}`
+  const X0 = tt => 38 + (tt - t0) / (t1 - t0) * 274         // même échelle que windFrame, pour les étiquettes
+  const band = tagBand(tempos.map(x => ({ x: X0(x.a), end: X0(x.b), prob: x.prob, col: "var(--wind)", fill: "var(--wind)", txt: `${x.prob ? "P" + x.prob : "TEMPO"} ${x.txt}` })), 312)
+  const draw = (X, Y) => {
+    const p = (k, v) => `${X(k.t).toFixed(1)},${Y(v).toFixed(1)}`
+    let s = `<defs><pattern id="${pid}" width="4" height="4" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="4" stroke="var(--wind)" stroke-width="1.6"/></pattern></defs>`
+    if (line.some(k => k.g > k.s)) s += `<polygon points="${line.map(k => p(k, k.g)).concat(line.slice().reverse().map(k => p(k, k.s))).join(" ")}" fill="var(--wind)" opacity=".35"/>`
+    for (const x of tempos) {
+      const xa = X(x.a).toFixed(1), xb = X(x.b).toFixed(1), edge = v => `<line x1="${xa}" x2="${xb}" y1="${Y(v).toFixed(1)}" y2="${Y(v).toFixed(1)}" stroke="var(--wind)" stroke-width="2"${x.prob ? ' stroke-dasharray="2 2"' : ""}/>`
+      s += `<rect x="${xa}" y="${Y(x.g).toFixed(1)}" width="${(xb - xa).toFixed(1)}" height="${(Y(x.s) - Y(x.g)).toFixed(1)}" fill="url(#${pid})" opacity="${x.prob ? 0.45 : 0.8}"/>` + edge(x.s) + (x.g > x.s ? edge(x.g) : "")
+    }
+    const now = X(Date.now() / 1000).toFixed(1)
+    return s + `<polyline points="${line.map(k => p(k, k.s)).join(" ")}" fill="none" stroke="var(--fg)" stroke-width="2" stroke-linejoin="round"/>`
+      + `<line x1="${now}" x2="${now}" y1="16" y2="66" stroke="var(--fg)" stroke-width="1" stroke-dasharray="2 2" opacity=".5"/>`
+  }
+  // Hors période de validité du TAF : zone grisée, comme sur le graphique du plafond
+  const before = (X, T, PH) => [[t0, from], [to, t1]].filter(([a, b]) => b > a)
+    .map(([a, b]) => `<rect x="${X(a).toFixed(1)}" y="${T}" width="${(X(b) - X(a)).toFixed(1)}" height="${PH}" fill="var(--empty)" opacity=".92"/>`).join("")
+  const arrows = []
+  for (let tt = t0 + 1800; tt < t1; tt += 3600) if (tt > from && tt < to) {
+    const turn = turns.filter(q => q.t <= tt).pop() || turns[0]
+    arrows.push({ t: tt, dir: turn.dir, s: at(tt).s })
+  }
+  const notes = [line.some(k => k.g > k.s) || tempos.some(x => x.g > x.s) ? "orange = rafales" : "", tempos.length ? "hachures = TEMPO" : ""].filter(Boolean).join(", ")
+  return windFrame({ t0, t1, x: t, top: Math.max(...line.map(k => k.g), ...tempos.map(x => x.g)), draw, before, band, arrows,
+    title: "Vent prévu (kt)" + (notes ? " · " + notes : ""), label: `Vent prévu par le TAF sur ${CEIL_H} h` })
 }
 
 // Graphique visibilité (échelle log) + plafond (plafonné à 5000 ft) sur HIST_H heures
@@ -1312,13 +1432,14 @@ function metarCard(m, place, age, chart) {
 
 function buildHTML(d) {
   const place = x => esc(nameElev(x)) + (x._rel ? "<br>À " + esc(x._rel) : distTxt(x) ? ", à " + distTxt(x) : "")
-  const metarCards = d.metars.map(m => metarCard(m, place(m), ageHTML(m), histSVG(m._hist, m))).join("") || `<p class="s">Aucun METAR disponible.</p>`
+  const metarCards = d.metars.map(m => metarCard(m, place(m), ageHTML(m), histSVG(m._hist, m) + windHistSVG(m._hist, m))).join("") || `<p class="s">Aucun METAR disponible.</p>`
 
   const tafCards = d.tafs.map(t => `<div class="card">
       <div class="h"><b>${esc(t.icaoId)}</b><span class="b" style="background:var(--rwy)">TAF</span><span class="age">${esc(aeroText(t))}</span></div>
       <p class="s">${place(t)}<br>${esc(tafValidity(t))}</p>
       ${friseHTML(t)}
       ${tafCeilSVG(t)}
+      ${tafWindSVG(t)}
       <pre>${esc(tafLines(t))}</pre></div>`).join("") || `<p class="s">Aucun TAF disponible.</p>`
 
   const legend = ["VFR", "MVFR", "IFR", "LIFR"].map(c => `<span><i style="background:${HEX[c]}"></i>${c}</span>`).join("")
