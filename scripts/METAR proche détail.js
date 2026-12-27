@@ -351,6 +351,38 @@ function xwindText(m, short = false) {
     : `🛬 Piste ${x.rwy} · ${hw} kt · travers ${cross} kt${side ? " de" + side : ""}${g ? g + " kt" : ""}`
 }
 
+// Vent annoncé par la tendance en fin de METAR (« TEMPO 32020G30KT », « BECMG … ») : valable 2 h après l'observation,
+// ou selon FM / TL / AT. Les tendances sans vent ou déjà terminées sont ignorées.
+function windTrends(m) {
+  const raw = (m.rawOb || "").split(/\sRMK\b/)[0], out = []
+  if (!m.obsTime) return out
+  const at = hhmm => { // heure UTC, à partir de l'observation
+    let t = Math.floor(m.obsTime / 86400) * 86400 + parseInt(hhmm.slice(0, 2)) * 3600 + parseInt(hhmm.slice(2)) * 60
+    return t < m.obsTime - 3600 ? t + 86400 : t
+  }
+  for (const g of raw.split(/\s(?=(?:TEMPO|BECMG)\b)/).slice(1)) {
+    const w = /\s(\d{3}|VRB)(\d{2,3})(?:G(\d{2,3}))?KT\b/.exec(g)
+    if (!w) continue
+    const h = k => { const r = new RegExp(`\\s${k}(\\d{4})\\b`).exec(g); return r ? at(r[1]) : null }
+    const from = h("FM") || h("AT") || m.obsTime, to = h("TL") || m.obsTime + 7200
+    if (to * 1000 > Date.now()) out.push({ type: g.slice(0, 5), from: Math.min(from, to), to, wdir: w[1] === "VRB" ? "VRB" : parseInt(w[1]), wspd: parseInt(w[2]), wgst: w[3] ? parseInt(w[3]) : null })
+  }
+  return out
+}
+// Mention courte pour le widget : « TEMPO 320° 20G30 » (la plus forte s'il y en a plusieurs)
+function trendShort(m) {
+  const x = windTrends(m).sort((a, b) => (b.wgst || b.wspd) - (a.wgst || a.wspd))[0]
+  if (!x) return ""
+  return `${x.type} ${x.wspd === 0 ? "calme" : `${x.wdir === "VRB" ? "VRB" : String(x.wdir).padStart(3, "0") + "°"} ${x.wspd}${x.wgst ? "G" + x.wgst : ""}`}`
+}
+// Mention complète pour la page : vent, fin de validité et effet sur la piste
+function trendHTML(m) {
+  return windTrends(m).map(x => {
+    const xw = xwindText({ ...m, wdir: x.wdir, wspd: x.wspd, wgst: x.wgst }), hz = t => zulu(new Date(t * 1000))
+    return `<div class="tr"><b>${x.type} ${esc(windText(x))}</b> ${x.from > m.obsTime ? `de ${hz(x.from)} à` : x.type === "BECMG" ? "d'ici" : "jusqu'à"} ${hz(x.to)}${xw && x.wspd && x.wdir !== "VRB" ? "<br>" + esc(xw.replace("🛬 ", "")) : ""}</div>`
+  }).join("")
+}
+
 // ---------- Décodage TAF ----------
 function tafLines(t) {
   return (t.rawTAF || "")
@@ -659,7 +691,15 @@ function buildWidget(d) {
   }
 
   const row1 = w.addStack()
-  txt(row1, `🌬 ${windText(m)}`, 13, FG, "semibold")
+  row1.centerAlignContent()
+  txt(row1, `🌬 ${windText(m)}`, 13, FG, "semibold").lineLimit = 1
+  const trend = trendShort(m) // « TEMPO 320° 20G30 », seulement si le METAR annonce un changement de vent
+  if (trend) {
+    row1.addSpacer(8)
+    const tt = txt(row1, trend, 11, Color.dynamic(new Color("#d35400"), new Color("#ff9d4d")), "semibold")
+    tt.lineLimit = 1
+    tt.minimumScaleFactor = 0.7
+  }
   row1.addSpacer()
   txt(row1, `👁 ${visText(m)}`, 13, FG)
   const row2 = w.addStack()
@@ -882,11 +922,11 @@ function windFrame({ t0, t1, top, title, x, before = "", band = { h: 0, svg: "" 
     hours += `<line x1="${X(t).toFixed(1)}" x2="${X(t).toFixed(1)}" y1="${T}" y2="${yb}" class="gl"/>` + lbl(X(t).toFixed(1), yb + 28, String(new Date(t * 1000).getUTCHours()).padStart(2, "0") + "Z", "middle")
   const nights = nightRanges(x && x.lat, x && x.lon, t0, t1)
   const night = nights.map(([a, b]) => `<rect x="${X(a).toFixed(1)}" y="${T}" width="${(X(b) - X(a)).toFixed(1)}" height="${PH}" fill="#000" class="nt"/>`).join("")
-  // Flèches : au moins 16 unités entre deux, la plus récente d'abord ; aucune par vent calme
+  // Flèches : au moins 16 unités entre deux, la plus récente d'abord, pas contre le bord gauche (légende) ; aucune par vent calme
   let dirs = "", last = Infinity
   for (const a of arrows.slice().sort((p, q) => q.t - p.t)) {
     const px = X(a.t)
-    if (last - px < 16 || !a.s || (a.dir !== "VRB" && !windNum(a.dir))) continue
+    if (last - px < 16 || px < L + 6 || !a.s || (a.dir !== "VRB" && !windNum(a.dir))) continue
     last = px
     dirs += a.dir === "VRB"
       ? `<circle cx="${px.toFixed(1)}" cy="${yb + 10}" r="2.6" fill="none" stroke="var(--wind)" stroke-width="1.5"/>`
@@ -900,9 +940,23 @@ function windFrame({ t0, t1, top, title, x, before = "", band = { h: 0, svg: "" 
   </svg>`
 }
 
-// Vent observé sur HIST_H heures : un point par relevé, un trait orange jusqu'à la rafale
+// Hachures orange TEMPO / PROB : du vent moyen (s) à la rafale (g) sur la période a → b, bords en pointillés pour PROB
+function windHatch(X, Y, list, pid) {
+  if (!list.length) return ""
+  return `<defs><pattern id="${pid}" width="4" height="4" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="4" stroke="var(--wind)" stroke-width="1.6"/></pattern></defs>`
+    + list.map(x => {
+      const xa = X(x.a).toFixed(1), xb = X(x.b).toFixed(1), edge = v => `<line x1="${xa}" x2="${xb}" y1="${Y(v).toFixed(1)}" y2="${Y(v).toFixed(1)}" stroke="var(--wind)" stroke-width="2"${x.prob ? ' stroke-dasharray="2 2"' : ""}/>`
+      return `<rect x="${xa}" y="${Y(x.g).toFixed(1)}" width="${(xb - xa).toFixed(1)}" height="${(Y(x.s) - Y(x.g)).toFixed(1)}" fill="url(#${pid})" opacity="${x.prob ? 0.45 : 0.8}"/>` + edge(x.s) + (x.g > x.s ? edge(x.g) : "")
+    }).join("")
+}
+const windNow = X => { const x = X(Date.now() / 1000).toFixed(1); return `<line x1="${x}" x2="${x}" y1="16" y2="66" stroke="var(--fg)" stroke-width="1" stroke-dasharray="2 2" opacity=".5"/>` }
+
+// Vent observé sur HIST_H heures : un point par relevé, un trait orange jusqu'à la rafale.
+// Si le METAR annonce un TEMPO ou BECMG de vent, le graphique se prolonge jusqu'à la fin de cette tendance.
 function windHistSVG(hist, m) {
-  const t1 = Date.now() / 1000, t0 = t1 - HIST_H * 3600
+  const now = Date.now() / 1000, t0 = now - HIST_H * 3600
+  const trends = windTrends(m).map(x => ({ a: x.from, b: x.to, s: x.wspd, g: Math.max(x.wspd, x.wgst || 0), type: x.type, txt: `${x.type} ${windText(x)}` }))
+  const t1 = Math.max(now, ...trends.map(x => x.b))
   const all = (hist || []).filter(h => windNum(h.wspd)), obs = all.filter(h => h.t >= t0)
   if (obs.length < 2) return ""
   const prev = all.filter(h => h.t < t0).pop()              // fait démarrer la courbe au bord gauche
@@ -913,10 +967,11 @@ function windHistSVG(hist, m) {
     for (let i = 1; i < pts.length; i++) if (pts[i].t - pts[i - 1].t <= 5400) // trou dans les relevés : pas de trait
       s += `<line x1="${X(pts[i - 1].t).toFixed(1)}" y1="${Y(pts[i - 1].wspd).toFixed(1)}" x2="${X(pts[i].t).toFixed(1)}" y2="${Y(pts[i].wspd).toFixed(1)}" stroke="var(--fg)" stroke-width="2" stroke-linecap="round"/>`
     s += obs.filter(h => h.wgst).map(h => `<path d="M${X(h.t).toFixed(1)} ${Y(h.wspd).toFixed(1)}V${Y(h.wgst).toFixed(1)}M${(X(h.t) - 3).toFixed(1)} ${Y(h.wgst).toFixed(1)}h6" fill="none" stroke="var(--wind)" stroke-width="2"/>`).join("")
-    return s + obs.map(h => `<circle cx="${X(h.t).toFixed(1)}" cy="${Y(h.wspd).toFixed(1)}" r="2.6" fill="var(--fg)" stroke="var(--fg)" stroke-width="1.5"/>`).join("")
+    return (trends.length ? windNow(X) : "") + windHatch(X, Y, trends, `ht-${m.icaoId}`) + s + obs.map(h => `<circle cx="${X(h.t).toFixed(1)}" cy="${Y(h.wspd).toFixed(1)}" r="2.6" fill="var(--fg)" stroke="var(--fg)" stroke-width="1.5"/>`).join("")
   }
-  return windFrame({ t0, t1, x: m, top: Math.max(...obs.map(h => Math.max(h.wspd, h.wgst || 0))), draw,
-    title: "Vent (kt)" + (obs.some(h => h.wgst) ? " · orange = rafales" : ""), label: `Vent observé sur ${HIST_H} h`,
+  return windFrame({ t0, t1, x: m, top: Math.max(...obs.map(h => Math.max(h.wspd, h.wgst || 0)), ...trends.map(x => x.g)), draw,
+    band: tagBand(trends.map(x => ({ x: 38 + (x.a - t0) / (t1 - t0) * 274, end: 38 + (x.b - t0) / (t1 - t0) * 274, col: "var(--wind)", fill: "var(--wind)", txt: x.txt })), 312),
+    title: "Vent (kt)" + (obs.some(h => h.wgst) || trends.some(x => x.g > x.s) ? " · orange = rafales" : "") + (trends.length ? ` · hachures = ${[...new Set(trends.map(x => x.type))].join(" / ")}` : ""), label: `Vent observé sur ${HIST_H} h`,
     arrows: obs.map(h => ({ t: h.t, dir: h.wdir, s: h.wspd })) })
 }
 
@@ -953,20 +1008,15 @@ function tafWindSVG(t) {
   const tempos = fc.filter(isTempo).filter(f => f.timeTo > from && f.timeFrom < to)
     .map(f => ({ ...val(f), a: Math.max(f.timeFrom, from), b: Math.min(f.timeTo, to), prob: f.probability || (f.fcstChange === "PROB" ? 30 : 0), txt: windText(f) }))
 
-  const pid = `hw-${t.icaoId}`
   const X0 = tt => 38 + (tt - t0) / (t1 - t0) * 274         // même échelle que windFrame, pour les étiquettes
   const band = tagBand(tempos.map(x => ({ x: X0(x.a), end: X0(x.b), prob: x.prob, col: "var(--wind)", fill: "var(--wind)", txt: `${x.prob ? "P" + x.prob : "TEMPO"} ${x.txt}` })), 312)
   const draw = (X, Y) => {
     const p = (k, v) => `${X(k.t).toFixed(1)},${Y(v).toFixed(1)}`
-    let s = `<defs><pattern id="${pid}" width="4" height="4" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="4" stroke="var(--wind)" stroke-width="1.6"/></pattern></defs>`
+    let s = ""
     if (line.some(k => k.g > k.s)) s += `<polygon points="${line.map(k => p(k, k.g)).concat(line.slice().reverse().map(k => p(k, k.s))).join(" ")}" fill="var(--wind)" opacity=".35"/>`
-    for (const x of tempos) {
-      const xa = X(x.a).toFixed(1), xb = X(x.b).toFixed(1), edge = v => `<line x1="${xa}" x2="${xb}" y1="${Y(v).toFixed(1)}" y2="${Y(v).toFixed(1)}" stroke="var(--wind)" stroke-width="2"${x.prob ? ' stroke-dasharray="2 2"' : ""}/>`
-      s += `<rect x="${xa}" y="${Y(x.g).toFixed(1)}" width="${(xb - xa).toFixed(1)}" height="${(Y(x.s) - Y(x.g)).toFixed(1)}" fill="url(#${pid})" opacity="${x.prob ? 0.45 : 0.8}"/>` + edge(x.s) + (x.g > x.s ? edge(x.g) : "")
-    }
-    const now = X(Date.now() / 1000).toFixed(1)
+    s += windHatch(X, Y, tempos, `hw-${t.icaoId}`)
     return s + `<polyline points="${line.map(k => p(k, k.s)).join(" ")}" fill="none" stroke="var(--fg)" stroke-width="2" stroke-linejoin="round"/>`
-      + `<line x1="${now}" x2="${now}" y1="16" y2="66" stroke="var(--fg)" stroke-width="1" stroke-dasharray="2 2" opacity=".5"/>`
+      + windNow(X)
   }
   // Hors période de validité du TAF : zone grisée, comme sur le graphique du plafond
   const before = (X, T, PH) => [[t0, from], [to, t1]].filter(([a, b]) => b > a)
@@ -1189,7 +1239,7 @@ function metarCard(m, place, age, chart) {
       ${cell("Vent", windText(m))}${cell("Visibilité", visText(m), bad(catFrom(null, visSM(m))))}
       ${cell("Plafond", c !== null ? c + " ft" : noCloudData(m) ? "Non mesuré" : "Aucun", bad(catFrom(c, null)))}${cell("QNH", m.altim ? String(Math.round(m.altim)) : "–")}
     </div>${rwySVG(m)}</div>
-    <div class="dec">${xw ? esc(xw.replace("🛬 ", "")) + "<br>" : ""}${num(m.temp)} / point de rosée ${num(m.dewp)}${fog ? " &nbsp;" + fog : ""} &nbsp; ${esc(cloudText(m))}</div>
+    <div class="dec">${xw ? esc(xw.replace("🛬 ", "")) + "<br>" : ""}${num(m.temp)} / point de rosée ${num(m.dewp)}${fog ? " &nbsp;" + fog : ""} &nbsp; ${esc(cloudText(m))}</div>${trendHTML(m)}
     <pre>${esc(m.rawOb)}</pre>
     ${chart}</div>`
 }
@@ -1245,6 +1295,7 @@ function buildHTML(d) {
     .g i{display:block;font-style:normal;font-size:12px;color:var(--sub)}
     .g b{font-size:19px;font-weight:650;font-variant-numeric:tabular-nums;white-space:nowrap}
     .rw{width:112px;flex:none}
+    .tr{margin-top:8px;padding-left:9px;border-left:3px solid var(--wind);font-size:13px;line-height:1.5}.tr b{color:var(--wind)}
     .dec{margin-top:12px;line-height:1.55}
     .calm{margin:12px 0 0;padding:9px 12px;border-radius:8px;background:rgba(46,204,113,.16);font-size:13px}
     .frise{margin:12px 2.5% 0 11.875%;gap:2px}.fl{display:none}
