@@ -214,7 +214,11 @@ async function attachHistory(metars) {
     for (const u of urls) {
       try {
         const data = await loadJSON(u)
-        add(conv(data.filter(x => x.icaoId === m.icaoId)))
+        const own = data.filter(x => x.icaoId === m.icaoId)
+        add(conv(own))
+        // Un METAR plus récent est parfois déjà dans l'historique : la carte affiche alors celui-là
+        const last = own.filter(x => x.rawOb && x.obsTime > m.obsTime).sort((a, b) => b.obsTime - a.obsTime)[0]
+        if (last) Object.assign(m, { fltCat: undefined, wgst: undefined, vertVis: undefined, clouds: [] }, last)
       } catch (e) {}
       if (complete()) break
     }
@@ -1253,7 +1257,7 @@ function metarCard(m, place, age, chart) {
 const ZOOMS = (() => {
   const { width, height } = Device.screenSize(), s = Math.min(width, height), l = Math.max(width, height)
   const size = (id, w, h) => { const W = Math.max(320, w / 1.3); return { id, W: Math.round(W), H: Math.round(h * W / w) } }
-  return [size("p", s - 24, Math.min(l * 0.58, (s - 24) * 1.4)), size("l", (l - 24) * 0.68, s - 110)]
+  return [size("p", s - 24, Math.min(l * (s < 700 ? 0.58 : 0.72), (s - 24) * 1.4)), size("l", (l - 24) * 0.68, s - 110)]
 })()
 // Limites du tracé, lues par la page pour convertir la position du doigt en heure
 const plotData = (t0, t1, l, r, y0, y1) => `data-plot="${[t0, t1, l, r, y0, y1].map(v => Math.round(v * 10) / 10).join(",")}"`
@@ -1391,9 +1395,14 @@ function buildHTML(d) {
     .hint{color:var(--sub);font-size:12px;margin:-2px 4px 8px}
     #zv{position:fixed;inset:0;z-index:9;display:flex;flex-direction:column;gap:10px;padding:6px 12px 14px;background:var(--bg);-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
     #zv[hidden]{display:none}
-    .zh{display:flex;align-items:center;justify-content:space-between}
+    .zh{position:relative;display:flex;align-items:center;justify-content:center;min-height:44px}
     .zh b{font-size:17px}
-    #zb{font:inherit;font-size:17px;min-height:44px;padding:0 12px 0 0;border:0;background:none;color:var(--act);touch-action:manipulation}
+    /* Bouton rond en verre, assorti à ceux de Scriptable (✕ et partage) */
+    #zb{position:absolute;left:-2px;top:0;width:44px;height:44px;padding:0;display:grid;place-items:center;border:0;border-radius:50%;color:var(--fg);touch-action:manipulation;-webkit-tap-highlight-color:transparent;
+      background:linear-gradient(145deg,var(--gl1),var(--gl2));-webkit-backdrop-filter:blur(18px) saturate(1.8);backdrop-filter:blur(18px) saturate(1.8);
+      box-shadow:inset 0 0 0 .5px var(--gl3),inset 1px 1.5px 1px -.5px var(--gl4),inset -1px -1.5px 1px -.5px var(--gl3),0 4px 14px rgba(0,0,0,.14);transition:transform .25s cubic-bezier(.3,1.6,.5,1),filter .2s}
+    #zb svg{margin-left:-2px}
+    #zb:active{transform:scale(1.14);filter:brightness(1.12)}
     #zr{flex:none;background:var(--card);border-radius:14px;padding:12px 14px;box-sizing:border-box;overflow:auto;touch-action:pan-y}
     #zt{font-size:15px;font-weight:650;font-variant-numeric:tabular-nums}#zt span{font-weight:400;color:var(--sub);font-size:13px}
     #zr p{margin:8px 0 0;font-size:13px}
@@ -1404,17 +1413,19 @@ function buildHTML(d) {
     #zc{flex:1;min-height:0;touch-action:none;cursor:crosshair}
     #zc svg{width:100%;height:100%;margin:0}
     #zc .cur{stroke:var(--act);stroke-width:2;vector-effect:non-scaling-stroke}
-    :root{--act:#0066d6}
-    @media(prefers-color-scheme:dark){:root{--act:#4da3ff}}
+    :root{--act:#0066d6;--gl1:rgba(255,255,255,.95);--gl2:rgba(255,255,255,.62);--gl3:rgba(0,0,0,.08);--gl4:#fff}
+    @media(prefers-color-scheme:dark){:root{--act:#4da3ff;--gl1:rgba(255,255,255,.2);--gl2:rgba(255,255,255,.12);--gl3:rgba(255,255,255,.14);--gl4:rgba(255,255,255,.5)}}
+    @media(min-width:700px) and (orientation:portrait){.zg{grid-template-columns:repeat(4,1fr)}}
     @media(orientation:landscape){#zv{display:grid;grid-template:auto 1fr/1fr 2.15fr}#zv[hidden]{display:none}.zh{grid-column:1/-1}#zr{min-height:0;align-self:start;max-height:100%}}
     @media(orientation:landscape) and (max-height:600px){#zr{padding:8px 12px}#zr .zg b{font-size:16px}.zg .b{font-size:12px!important}.zg{gap:4px 10px;margin-top:4px}#zr .tr{margin-top:6px;line-height:1.35;font-size:12px}}
-  </style></head><body>
+  </style></head><body><div id="pg">
   ${d.stale ? `<p class="stale">⚠️ ${esc(staleLabel(d))} – dernières données en cache.</p>` : ""}
   <h2>METAR les plus proches</h2>${(metarCards + tafCards).includes('class="zoom"') ? `<p class="hint">Touche un graphique pour l'agrandir.</p>` : ""}<div class="cards">${metarCards}</div>
   <h2>TAF les plus proches</h2>
   <div class="legend">${legend}<span>· liseré du haut = TEMPO / PROB</span><span>· teinte foncée = nuit</span></div>
   <div class="cards">${tafCards}</div>
   <p style="text-align:center;margin:26px 0 8px"><button id="cc" style="font:inherit;font-size:13px;padding:8px 16px;border-radius:10px;border:1px solid var(--sub);background:transparent;color:var(--sub)">🗑 Vider le cache</button></p>
+  </div>
   <script>
     var ccArmed = false
     document.getElementById("cc").addEventListener("click", function () {
@@ -1442,7 +1453,7 @@ function buildHTML(d) {
     addEventListener("resize", fitCharts)
   </script>
   <div id="zv" hidden>
-    <div class="zh"><button id="zb">‹ Retour</button><b id="zn"></b></div>
+    <div class="zh"><button id="zb" aria-label="Retour"><svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path d="M14.5 5L7.5 12l7 7" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg></button><b id="zn"></b></div>
     <div id="zr"><div id="zt"></div><div id="zd"></div></div>
     <div id="zc"></div>
   </div>
@@ -1488,6 +1499,7 @@ function buildHTML(d) {
         fixHeight(o === "p")
         $("zc").innerHTML = box.querySelector('template[data-o="' + o + '"]').innerHTML
         svg = $("zc").firstElementChild
+        svg.setAttribute("preserveAspectRatio", "xMidYMin")
         plot = svg.dataset.plot.split(",").map(Number)
         cur = document.createElementNS("http://www.w3.org/2000/svg", "line")
         cur.setAttribute("class", "cur"); cur.setAttribute("y1", plot[4]); cur.setAttribute("y2", plot[5])
@@ -1504,13 +1516,18 @@ function buildHTML(d) {
         sel = data.kind === "taf" || !past.length ? Date.now() / 1000 : past[past.length - 1].t
         $("zn").textContent = data.title
         scroll = scrollY
+        // La page est masquée, sinon elle resterait visible en haut, derrière la barre d'état et les boutons de Scriptable
+        $("pg").hidden = true
         $("zv").hidden = false
+        scrollTo(0, 0)
         document.body.style.overflow = "hidden"
         draw()
       }
       function close() {
         $("zv").hidden = true; $("zc").innerHTML = ""; box = null
+        $("pg").hidden = false
         document.body.style.overflow = ""
+        fitCharts() // l'écran a pu tourner entre-temps
         scrollTo(0, scroll)
       }
       document.querySelectorAll(".zoom").forEach(function (b) {
