@@ -1621,19 +1621,23 @@ function buildHTML(d) {
     .h .age b{font-size:13px;letter-spacing:0}
     .zoom{cursor:pointer;-webkit-tap-highlight-color:transparent}
     .hint{color:var(--sub);font-size:12px;margin:-2px 4px 8px}
-    #zv{position:fixed;inset:0;z-index:9;display:flex;flex-direction:column;gap:10px;padding:6px 12px 14px;background:var(--bg);-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+    #zv{position:fixed;inset:0;z-index:9;display:flex;flex-direction:column;gap:10px;padding:6px 12px 14px;background:var(--bg);-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;touch-action:pan-y}
     #zv[hidden]{display:none}
     /* Pendant l'animation : ombre au bord, et fond prolongé vers le haut, derrière les boutons de Scriptable */
-    #zv.mv{pointer-events:none;box-shadow:-6px 0 26px rgba(0,0,0,.22)}
+    #zv.an{pointer-events:none}
+    #zv.mv{box-shadow:-6px 0 26px rgba(0,0,0,.22)}
     #zv.mv::before{content:"";position:absolute;left:0;right:0;bottom:100%;height:140px;background:var(--bg)}
     .zh{position:relative;display:flex;align-items:center;justify-content:center;min-height:44px}
     .zh b{font-size:17px}
     /* Bouton rond en verre, assorti à ceux de Scriptable (✕ et partage) */
-    #zb{position:absolute;left:-2px;top:0;width:44px;height:44px;padding:0;display:grid;place-items:center;border:0;border-radius:50%;color:var(--fg);touch-action:manipulation;-webkit-tap-highlight-color:transparent;
+    #zb{position:absolute;left:-2px;top:0;width:44px;height:44px;padding:0;display:grid;place-items:center;border:0;border-radius:50%;color:var(--fg);touch-action:pan-y;-webkit-tap-highlight-color:transparent;
       background:linear-gradient(145deg,var(--gl1),var(--gl2));-webkit-backdrop-filter:blur(18px) saturate(1.8);backdrop-filter:blur(18px) saturate(1.8);
-      box-shadow:inset 0 0 0 .5px var(--gl3),inset 1px 1.5px 1px -.5px var(--gl4),inset -1px -1.5px 1px -.5px var(--gl3),0 4px 14px rgba(0,0,0,.14);transition:transform .25s cubic-bezier(.3,1.6,.5,1),filter .2s}
+      box-shadow:inset 0 0 0 .5px var(--gl3),inset 1px 1.5px 1px -.5px var(--gl4),inset -1px -1.5px 1px -.5px var(--gl3),0 4px 14px rgba(0,0,0,.14);transition:transform .45s cubic-bezier(.3,1.9,.45,1)}
     #zb svg{margin-left:-2px}
-    #zb:active{transform:scale(1.14);filter:brightness(1.12)}
+    /* Sous le doigt : le bouton grossit et s'éclaire ; au relâchement, il reprend sa forme avec un léger rebond */
+    #zb::after{content:"";position:absolute;inset:0;border-radius:50%;background:radial-gradient(circle at 50% 40%,var(--gl5),transparent 75%);opacity:0;transition:opacity .4s}
+    #zb.on{transform:scale(1.2);transition:transform .16s cubic-bezier(.2,.8,.3,1)}
+    #zb.on::after{opacity:1;transition-duration:.1s}
     #zr{flex:none;background:var(--card);border-radius:14px;padding:12px 14px;box-sizing:border-box;overflow:auto;touch-action:pan-y}
     #zt{font-size:15px;font-weight:650;font-variant-numeric:tabular-nums}#zt span{font-weight:400;color:var(--sub);font-size:13px}
     #zr p{margin:8px 0 0;font-size:13px}
@@ -1644,8 +1648,8 @@ function buildHTML(d) {
     #zc{flex:1;min-height:0;touch-action:none;cursor:crosshair}
     #zc svg{width:100%;height:100%;margin:0}
     #zc .cur{stroke:var(--act);stroke-width:2;vector-effect:non-scaling-stroke}
-    :root{--act:#0066d6;--gl1:rgba(255,255,255,.95);--gl2:rgba(255,255,255,.62);--gl3:rgba(0,0,0,.08);--gl4:#fff}
-    @media(prefers-color-scheme:dark){:root{--act:#4da3ff;--gl1:rgba(255,255,255,.2);--gl2:rgba(255,255,255,.12);--gl3:rgba(255,255,255,.14);--gl4:rgba(255,255,255,.5)}}
+    :root{--act:#0066d6;--gl1:rgba(255,255,255,.95);--gl2:rgba(255,255,255,.62);--gl3:rgba(0,0,0,.08);--gl4:#fff;--gl5:rgba(0,102,214,.28)}
+    @media(prefers-color-scheme:dark){:root{--act:#4da3ff;--gl1:rgba(255,255,255,.2);--gl2:rgba(255,255,255,.12);--gl3:rgba(255,255,255,.14);--gl4:rgba(255,255,255,.5);--gl5:rgba(255,255,255,.55)}}
     @media(min-width:700px) and (orientation:portrait){.zg{grid-template-columns:repeat(4,1fr)}}
     @media(orientation:landscape){#zv{display:grid;grid-template:auto 1fr/1fr 2.15fr}#zv[hidden]{display:none}.zh{grid-column:1/-1}#zr{min-height:0;align-self:start;max-height:100%}}
     @media(orientation:landscape) and (max-height:600px){#zr{padding:8px 12px}#zr .zg b{font-size:16px}.zg .b{font-size:12px!important}.zg{gap:4px 10px;margin-top:4px}#zr .tr{margin-top:6px;line-height:1.35;font-size:12px}}
@@ -1751,48 +1755,109 @@ function buildHTML(d) {
         $("zv").hidden = false
         document.body.style.overflow = "hidden"
         draw()
-        // La page est masquée à la fin, sinon elle resterait visible en haut, derrière la barre d'état et les boutons de Scriptable
-        slide(true, function () { $("pg").hidden = true; scrollTo(0, 0) })
+        slide(1, 0, opened)
+      }
+      // La page est masquée une fois l'écran agrandi en place, sinon elle resterait visible en haut, derrière la barre d'état et les boutons de Scriptable
+      function opened() { $("pg").hidden = true; scrollTo(0, 0) }
+      function closed() {
+        $("zv").hidden = true; $("zc").innerHTML = ""
+        document.body.style.overflow = ""
+      }
+      function reveal() {
+        $("pg").hidden = false
+        fitCharts() // l'écran a pu tourner entre-temps
+        scrollTo(0, scroll)
       }
       function close() {
         settle()
         if (!box) return
         box = null
-        $("pg").hidden = false
-        fitCharts() // l'écran a pu tourner entre-temps
-        scrollTo(0, scroll)
-        slide(false, function () {
-          $("zv").hidden = true; $("zc").innerHTML = ""
-          document.body.style.overflow = ""
-        })
+        reveal()
+        slide(0, 1, closed)
       }
-      // Glissement à la manière d'iOS : l'écran agrandi arrive par la droite et y repart, la page bouge un peu dessous
+      // Glissement à la manière d'iOS : l'écran agrandi arrive par la droite et y repart, la page bouge un peu dessous.
+      // q : part de l'écran agrandi sortie à droite (0 en place, 1 parti)
       var anims = [], end = null
-      function slide(opening, done) {
+      function pose(q) {
+        return [{ transform: "translateX(" + q * 100 + "%)" }, { transform: "translateX(" + (q - 1) * 28 + "%)", opacity: 0.55 + 0.45 * q }]
+      }
+      function slide(from, to, done) {
         end = done
         if (matchMedia("(prefers-reduced-motion:reduce)").matches || !$("zv").animate) return settle()
-        var o = { duration: opening ? 380 : 340, easing: "cubic-bezier(.32,.72,0,1)", fill: "both", direction: opening ? "normal" : "reverse" }
-        if (!opening) o.easing = "cubic-bezier(1,0,.68,.28)" // même courbe, lue à l'envers
-        $("zv").classList.add("mv")
-        anims = [$("zv").animate([{ transform: "translateX(100%)" }, { transform: "none" }], o),
-          $("pg").animate([{ transform: "none", opacity: 1 }, { transform: "translateX(-28%)", opacity: 0.55 }], o)]
+        var a = pose(from), b = pose(to), o = { duration: 160 + 220 * Math.abs(to - from), easing: "cubic-bezier(.32,.72,0,1)", fill: "both" }
+        $("zv").classList.add("mv", "an")
+        anims = [$("zv").animate([a[0], b[0]], o), $("pg").animate([a[1], b[1]], o)]
         anims[0].onfinish = settle
       }
-      // Termine l'animation en cours, tout de suite si un autre toucher arrive avant la fin
+      // Termine le mouvement en cours, tout de suite si un autre toucher arrive avant la fin
       function settle() {
         if (!end) return
         var done = end
-        end = null
+        end = null; swipe = null
         done()
         anims.forEach(function (a) { a.onfinish = null; a.cancel() })
         anims = []
-        $("zv").classList.remove("mv")
+        ;["zv", "pg"].forEach(function (id) { $(id).style.transform = $(id).style.opacity = "" })
+        $("zv").classList.remove("mv", "an")
       }
+
+      // Retour en balayant depuis le bord gauche : l'écran suit le doigt, puis part ou revient selon l'élan.
+      // Cette bande est à gauche des graphiques, la lecture au doigt n'est donc pas gênée.
+      var EDGE = 32, swipe = null, swiped = 0
+      $("zv").addEventListener("pointerdown", function (e) {
+        if (!box || end || !e.isPrimary || e.clientX > EDGE) return
+        swipe = { id: e.pointerId, x: e.clientX, y: e.clientY, on: false, q: 0, v: 0, lx: e.clientX, lt: e.timeStamp }
+      })
+      $("zv").addEventListener("pointermove", function (e) {
+        var s = swipe
+        if (!s || e.pointerId !== s.id) return
+        var dx = e.clientX - s.x, dy = Math.abs(e.clientY - s.y)
+        if (!s.on) {
+          if (dy > 10 && dy > dx) { swipe = null; return }
+          if (dx < 8 || dx < dy) return
+          s.on = true
+          s.x += 8 // pas de saut au départ
+          dx -= 8
+          press(false)
+          try { this.setPointerCapture(e.pointerId) } catch (x) {}
+          reveal()
+          end = opened
+          this.classList.add("mv")
+        }
+        if (e.timeStamp > s.lt) s.v = 0.6 * (e.clientX - s.lx) / (e.timeStamp - s.lt) + 0.4 * s.v
+        s.lx = e.clientX; s.lt = e.timeStamp
+        s.q = Math.max(0, Math.min(1, dx / innerWidth))
+        var p = pose(s.q)
+        this.style.transform = p[0].transform
+        $("pg").style.transform = p[1].transform; $("pg").style.opacity = p[1].opacity
+      })
+      ;["pointerup", "pointercancel"].forEach(function (n) {
+        $("zv").addEventListener(n, function (e) {
+          var s = swipe
+          if (!s || e.pointerId !== s.id) return
+          swipe = null
+          if (!s.on) return
+          swiped = Date.now()
+          var v = e.timeStamp - s.lt > 80 ? 0 : s.v // doigt arrêté avant d'être levé : pas d'élan
+          var leave = n === "pointerup" && (v > 0.35 || (s.q > 0.5 && v > -0.35))
+          if (leave) box = null
+          slide(s.q, leave ? 1 : 0, leave ? closed : opened)
+        })
+      })
+
+      // Bouton retour : il réagit sous le doigt, assez longtemps pour que ça se voie même sur un toucher bref
+      var down = 0
+      function press(on) { $("zb").classList.toggle("on", on); if (on) down = Date.now() }
+      $("zb").addEventListener("pointerdown", function () { press(true) })
+      ;["pointerup", "pointercancel"].forEach(function (n) { $("zb").addEventListener(n, function () { setTimeout(press, Math.max(0, 130 - (Date.now() - down)), false) }) })
+      $("zb").addEventListener("click", function () {
+        if (Date.now() - swiped < 400) return
+        setTimeout(close, Math.max(0, 130 - (Date.now() - down)))
+      })
       document.querySelectorAll(".zoom").forEach(function (b) {
         b.addEventListener("click", function () { open(b) })
         b.addEventListener("keydown", function (e) { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(b) } })
       })
-      $("zb").addEventListener("click", close)
       addEventListener("keydown", function (e) { if (box && e.key === "Escape") close() })
       addEventListener("resize", function () { settle(); if (box) draw() })
       var on = false
@@ -1803,6 +1868,7 @@ function buildHTML(d) {
       // Aucun défilement ni zoom de la page pendant la lecture (sinon le toucher suivant peut être ignoré)
       $("zc").addEventListener("touchstart", function (e) { e.preventDefault() }, { passive: false })
       $("zc").addEventListener("pointerdown", function (e) {
+        if (e.clientX <= EDGE) return // bord gauche : retour en balayant
         on = true
         try { this.setPointerCapture(e.pointerId) } catch (x) {}
         move(e)
