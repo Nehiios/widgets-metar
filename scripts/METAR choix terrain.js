@@ -1012,6 +1012,7 @@ function tafCeilSVG(t) {
 
   // Zones TEMPO / PROB : entre la ligne de base et le plafond annoncé, là où il est plus bas
   let zones = "", patDefs = ""
+  const tags = [] // étiquettes TEMPO / PROB, placées au-dessus du graphique
   const pats = new Set()
   for (const x of tempos) {
     const yT = yCeil(x.c)
@@ -1030,16 +1031,31 @@ function tafCeilSVG(t) {
       pats.add(pid)
       patDefs += `<pattern id="${pid}" width="4" height="4" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="4" height="4" fill="${col}" opacity=".3"/><line x1="0" y1="0" x2="0" y2="4" stroke="${col}" stroke-width="2"/></pattern>`
     }
+    if (runs.some(r => r.length > 1)) tags.push({ x: X(a), end: X(b), prob: x.prob, col, cat: catFrom(x.c, null), txt: `${x.prob ? "P" + x.prob : "TEMPO"} ${x.c}` })
     for (const r of runs) {
       if (r.length < 2) continue
       const top = r.map(q => `${q.x.toFixed(1)},${q.yBase.toFixed(1)}`)
       const bot = r.slice().reverse().map(q => `${q.x.toFixed(1)},${yT.toFixed(1)}`)
       zones += `<polygon points="${top.concat(bot).join(" ")}" fill="url(#${pid})" opacity="${x.prob ? 0.55 : 1}" stroke="${col}" stroke-width="1"/>`
         + `<line x1="${r[0].x.toFixed(1)}" x2="${r[r.length - 1].x.toFixed(1)}" y1="${yT.toFixed(1)}" y2="${yT.toFixed(1)}" stroke="${col}" stroke-width="2" stroke-dasharray="${x.prob ? "2 2" : "none"}"/>`
-      // Étiquette : plafond annoncé (et probabilité), sous la zone
-      zones += `<text x="${(r[0].x + 2).toFixed(1)}" y="${(yT + 9 > yb - 1 ? Math.min(...r.map(q => q.yBase)) - 3 : yT + 9).toFixed(1)}" class="ax">${x.prob ? "P" + x.prob + " " : ""}${x.c}</text>`
     }
   }
+
+  // Étiquettes : plafond annoncé au-dessus d'un trait qui couvre la période, une ligne de plus dès que deux se toucheraient
+  const TAG_H = 13, rows = []
+  for (const g of tags.sort((p, q) => p.x - q.x || q.end - p.end)) {
+    const w = g.txt.length * 6.2                            // largeur prudente, pour le plus petit écran
+    g.tx = Math.min(g.x, W - R - w)
+    g.row = rows.findIndex(end => g.tx >= end - 0.1)
+    if (g.row < 0) g.row = rows.push(0) - 1
+    rows[g.row] = Math.max(g.end, g.tx + w + 5)
+  }
+  const tagsH = rows.length * TAG_H, titleY = 8 - tagsH     // la bande s'ajoute en haut, le graphique ne bouge pas
+  const tagBand = tags.map(g => {
+    const y = titleY + (g.row + 1) * TAG_H
+    return `<text x="${g.tx.toFixed(1)}" y="${y}" class="ax" style="fill:var(--c${g.cat},var(--fg))">${g.txt}</text>`
+      + `<line x1="${g.x.toFixed(1)}" x2="${g.end.toFixed(1)}" y1="${y + 3}" y2="${y + 3}" stroke="${g.col}" stroke-width="2"${g.prob ? ' stroke-dasharray="2 2"' : ""}/>`
+  }).join("")
 
   // Ligne de base : pleine, en pointillés quand elle rejoint ou quitte « sans plafond »
   let line = ""
@@ -1072,10 +1088,10 @@ function tafCeilSVG(t) {
   if (xa - L > 0.5) greyed += `<rect x="${L}" y="${gTop}" width="${(xa - L).toFixed(1)}" height="${gH}" fill="var(--empty)" opacity=".92"/>`
   if (W - R - xb > 0.5) greyed += `<rect x="${xb.toFixed(1)}" y="${gTop}" width="${(W - R - xb).toFixed(1)}" height="${gH}" fill="var(--empty)" opacity=".92"/>`
     + `<text x="${(xb + 4).toFixed(1)}" y="${(y2 + 12).toFixed(1)}" class="ax">fin du TAF</text>`
-  return `<svg class="hist" viewBox="0 0 ${W} ${yb + 16}" role="img" aria-label="Plafond prévu par le TAF sur ${CEIL_H} h">
+  return `<svg class="hist" viewBox="0 ${-tagsH} ${W} ${yb + 16 + tagsH}" role="img" aria-label="Plafond prévu par le TAF sur ${CEIL_H} h">
     <defs>${patDefs}<clipPath id="${id}"><rect x="${xa.toFixed(1)}" y="${gTop}" width="${Math.max(0, xb - xa).toFixed(1)}" height="${gH}"/></clipPath></defs>
     ${bands}${timeTicks}${ticks}${nightRects}${greyed}
-    ${lbl(L, 8, "Plafond prévu (ft) · zone = TEMPO, claire = PROB", "start")}${nightR.length ? lbl(W - R, 8, "▒ nuit", "end") : ""}${lbl(L - 4, yNoCeil + 3, "sans")}
+    ${lbl(L, titleY, "Plafond prévu (ft) · zone = TEMPO, claire = PROB", "start")}${nightR.length ? lbl(W - R, titleY, "▒ nuit", "end") : ""}${lbl(L - 4, yNoCeil + 3, "sans")}${tagBand}
     <g clip-path="url(#${id})">${zones}${line}</g>
     <line x1="${nowX.toFixed(1)}" x2="${nowX.toFixed(1)}" y1="${y2}" y2="${yb}" stroke="var(--fg)" stroke-width="1" stroke-dasharray="2 2" opacity=".5"/>
   </svg>`
