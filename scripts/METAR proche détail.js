@@ -1556,10 +1556,13 @@ function buildHTML(d) {
     .hint{color:var(--sub);font-size:12px;margin:-2px 4px 8px}
     #zv{position:fixed;inset:0;z-index:9;display:flex;flex-direction:column;gap:10px;box-sizing:border-box;padding:6px 12px calc(14px + var(--sb,0px));background:var(--bg);-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;touch-action:pan-y}
     #zv[hidden]{display:none}
-    /* Pendant l'animation : ombre au bord, et fond prolongé vers le haut, derrière les boutons de Scriptable */
+    /* Cadre de la page. Pendant l'animation, il la coupe au bord gauche de l'écran agrandi : derrière les boutons de Scriptable,
+       iOS n'affiche pas l'écran agrandi (élément fixe) mais laisse passer la page, qui se voyait donc au-dessus de lui */
+    #pw{display:flow-root;margin:0 -14px;padding:0 14px}
+    #pw.mv{overflow:hidden}
+    /* Pendant l'animation : ombre au bord */
     #zv.an{pointer-events:none}
     #zv.mv{box-shadow:-6px 0 26px rgba(0,0,0,.22)}
-    #zv.mv::before{content:"";position:absolute;left:0;right:0;bottom:100%;height:140px;background:var(--bg)}
     .zh{position:relative;display:flex;align-items:center;justify-content:center;min-height:44px}
     .zh b{font-size:17px}
     /* Bouton rond en verre, réglé sur le ✕ de Scriptable (mesuré en mode sombre) : même place, fond uni, reflet en haut et en bas,
@@ -1609,14 +1612,14 @@ function buildHTML(d) {
     @media(orientation:landscape) and (max-height:600px){#zr{padding:8px 12px}#zr .zg b{font-size:16px}.zg .b{font-size:12px!important}.zg{gap:4px 10px;margin-top:4px}#zr .tr{margin-top:6px;line-height:1.35;font-size:12px}}
     @media(orientation:landscape){#zv.rv{grid-template:auto minmax(0,1fr) auto/minmax(0,1fr)}#zv.rv #zr{display:grid;grid-template:auto auto minmax(0,1fr)/1.1fr 1fr;column-gap:12px;align-self:stretch;overflow:hidden}.rs{grid-column:2;grid-row:1/4;min-height:0;margin:0}.rt{margin-top:8px;overflow:auto;touch-action:pan-y;align-self:start;max-height:calc(100% - 8px);box-sizing:border-box}}
     @media(orientation:landscape) and (max-height:600px){.rl{padding:1px 8px;line-height:1.15;font-size:13px}.rl b{font-size:16px}.rl small{line-height:1.1}.rl em{font-size:11px}.rt{padding:4px 8px 5px}}
-  </style></head><body><div id="pg">
+  </style></head><body><div id="pw"><div id="pg">
   ${d.stale ? `<p class="stale">⚠️ ${esc(staleLabel(d))} – dernières données en cache.</p>` : ""}
   <h2>METAR les plus proches</h2>${(metarCards + tafCards).includes('class="zoom"') ? `<p class="hint">Touche un graphique ou le schéma des pistes pour l'agrandir.</p>` : ""}<div class="cards">${metarCards}</div>
   <h2>TAF les plus proches</h2>
   <div class="legend">${legend}<span>· liseré du haut = TEMPO / PROB</span><span>· teinte foncée = nuit</span></div>
   <div class="cards">${tafCards}</div>
   <p style="text-align:center;margin:26px 0 8px"><button id="cc" style="font:inherit;font-size:13px;padding:8px 16px;border-radius:10px;border:1px solid var(--sub);background:transparent;color:var(--sub)">🗑 Vider le cache</button></p>
-  </div>
+  </div></div>
   <script>
     var ccArmed = false
     document.getElementById("cc").addEventListener("click", function () {
@@ -1764,15 +1767,20 @@ function buildHTML(d) {
       // Glissement à la manière d'iOS : l'écran agrandi arrive par la droite et y repart, la page bouge un peu dessous.
       // q : part de l'écran agrandi sortie à droite (0 en place, 1 parti)
       var anims = [], end = null
+      // Le bord droit du cadre suit le bord gauche de l'écran agrandi ; la page est décalée d'autant dans l'autre sens, moins ses 28 %.
+      var PARTS = ["zv", "pw", "pg"]
       function pose(q) {
-        return [{ transform: "translateX(" + q * 100 + "%)" }, { transform: "translateX(" + (q - 1) * 28 + "%)", opacity: 0.55 + 0.45 * q }]
+        var w = $("pw").offsetWidth, x = function (v) { return "translateX(" + v + "px)" }
+        return [{ transform: x(q * w) }, { transform: x((q - 1) * w) }, { transform: x((1 - q) * 0.72 * w), opacity: 0.55 + 0.45 * q }]
       }
+      function moving(on) { ["zv", "pw"].forEach(function (id) { $(id).classList.toggle("mv", on) }) }
       function slide(from, to, done) {
         end = done
         if (matchMedia("(prefers-reduced-motion:reduce)").matches || !$("zv").animate) return settle()
         var a = pose(from), b = pose(to), o = { duration: 160 + 220 * Math.abs(to - from), easing: "cubic-bezier(.32,.72,0,1)", fill: "both" }
-        $("zv").classList.add("mv", "an")
-        anims = [$("zv").animate([a[0], b[0]], o), $("pg").animate([a[1], b[1]], o)]
+        moving(true)
+        $("zv").classList.add("an")
+        anims = PARTS.map(function (id, i) { return $(id).animate([a[i], b[i]], o) })
         anims[0].onfinish = settle
       }
       // Termine le mouvement en cours, tout de suite si un autre toucher arrive avant la fin
@@ -1783,8 +1791,9 @@ function buildHTML(d) {
         done()
         anims.forEach(function (a) { a.onfinish = null; a.cancel() })
         anims = []
-        ;["zv", "pg"].forEach(function (id) { $(id).style.transform = $(id).style.opacity = "" })
-        $("zv").classList.remove("mv", "an")
+        PARTS.forEach(function (id) { $(id).style.transform = $(id).style.opacity = "" })
+        moving(false)
+        $("zv").classList.remove("an")
       }
 
       // Retour en balayant depuis le bord gauche : l'écran suit le doigt, puis part ou revient selon l'élan.
@@ -1808,14 +1817,13 @@ function buildHTML(d) {
           try { this.setPointerCapture(e.pointerId) } catch (x) {}
           reveal()
           end = opened
-          this.classList.add("mv")
+          moving(true)
         }
         if (e.timeStamp > s.lt) s.v = 0.6 * (e.clientX - s.lx) / (e.timeStamp - s.lt) + 0.4 * s.v
         s.lx = e.clientX; s.lt = e.timeStamp
         s.q = Math.max(0, Math.min(1, dx / innerWidth))
         var p = pose(s.q)
-        this.style.transform = p[0].transform
-        $("pg").style.transform = p[1].transform; $("pg").style.opacity = p[1].opacity
+        PARTS.forEach(function (id, i) { $(id).style.transform = p[i].transform; $(id).style.opacity = p[i].opacity || "" })
       })
       ;["pointerup", "pointercancel"].forEach(function (n) {
         $("zv").addEventListener(n, function (e) {
