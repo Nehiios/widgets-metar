@@ -1554,7 +1554,7 @@ function buildHTML(d) {
     .h .age b{font-size:13px;letter-spacing:0}
     .zoom{cursor:pointer;-webkit-tap-highlight-color:transparent}
     .hint{color:var(--sub);font-size:12px;margin:-2px 4px 8px}
-    #zv{position:fixed;inset:0;z-index:9;display:flex;flex-direction:column;gap:10px;padding:6px 12px 14px;background:var(--bg);-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;touch-action:pan-y}
+    #zv{position:fixed;inset:0;z-index:9;display:flex;flex-direction:column;gap:10px;box-sizing:border-box;padding:6px 12px calc(14px + var(--sb,0px));background:var(--bg);-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;touch-action:pan-y}
     #zv[hidden]{display:none}
     /* Pendant l'animation : ombre au bord, et fond prolongé vers le haut, derrière les boutons de Scriptable */
     #zv.an{pointer-events:none}
@@ -1696,6 +1696,16 @@ function buildHTML(d) {
         data.s.forEach(function (o) { if (o.h) { $("zd").innerHTML = o.h; max = Math.max(max, z.offsetHeight) } })
         z.style.height = Math.min(max, innerHeight * 0.42) + "px"
       }
+      // Taille figée à l'ouverture : quand la page est masquée, iOS retire du bas de l'écran la bande de la barre d'accueil,
+      // et tout rétrécissait d'un coup à la fin du mouvement. Cette bande est donc laissée vide dès le départ.
+      var wide = 0
+      function lock() {
+        var z = $("zv"), small = Math.min(screen.width, screen.height) < 700
+        wide = innerWidth
+        z.style.height = ""
+        z.style.setProperty("--sb", ($("pg").hidden ? 0 : !small ? 20 : innerWidth > innerHeight ? 21 : 34) + "px")
+        z.style.height = z.offsetHeight + "px"
+      }
       function draw() {
         var o = matchMedia("(orientation:landscape)").matches ? "l" : "p"
         $("zt").textContent = "–"
@@ -1729,6 +1739,7 @@ function buildHTML(d) {
         scroll = scrollY
         $("zv").hidden = false
         document.body.style.overflow = "hidden"
+        lock()
         draw()
         slide(1, 0, opened)
       }
@@ -1834,7 +1845,11 @@ function buildHTML(d) {
         b.addEventListener("keydown", function (e) { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(b) } })
       })
       addEventListener("keydown", function (e) { if (box && e.key === "Escape") close() })
-      addEventListener("resize", function () { settle(); if (box) draw() })
+      addEventListener("resize", function () {
+        if (box && innerWidth === wide) return // seule la hauteur utile change : voir lock
+        settle()
+        if (box) { lock(); draw() }
+      })
       var on = false
       function move(e) {
         var s = scale(), v = svg.viewBox.baseVal
