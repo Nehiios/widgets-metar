@@ -1629,11 +1629,13 @@ function buildHTML(d) {
     #zv.mv::before{content:"";position:absolute;left:0;right:0;bottom:100%;height:140px;background:var(--bg)}
     .zh{position:relative;display:flex;align-items:center;justify-content:center;min-height:44px}
     .zh b{font-size:17px}
-    /* Bouton rond en verre, assorti à ceux de Scriptable (✕ et partage) */
-    #zb{position:absolute;left:-2px;top:0;width:44px;height:44px;padding:0;display:grid;place-items:center;border:0;border-radius:50%;color:var(--fg);touch-action:pan-y;-webkit-tap-highlight-color:transparent;
-      background:linear-gradient(145deg,var(--gl1),var(--gl2));-webkit-backdrop-filter:blur(18px) saturate(1.8);backdrop-filter:blur(18px) saturate(1.8);
-      box-shadow:inset 0 0 0 .5px var(--gl3),inset 1px 1.5px 1px -.5px var(--gl4),inset -1px -1.5px 1px -.5px var(--gl3),0 4px 14px rgba(0,0,0,.14);transition:transform .45s cubic-bezier(.3,1.9,.45,1)}
-    #zb svg{margin-left:-2px}
+    /* Bouton rond en verre, réglé sur le ✕ de Scriptable (mesuré en mode sombre) : même place, fond uni, reflet en haut et en bas,
+       fin bord foncé sur les côtés. Scriptable place le ✕ à 20 points du bord sur iPhone, 10 sur iPad. */
+    #zb{position:absolute;left:8px;top:0;width:44px;height:44px;padding:0;display:grid;place-items:center;border:0;border-radius:50%;color:var(--fg);touch-action:pan-y;-webkit-tap-highlight-color:transparent;
+      background:var(--gl1);-webkit-backdrop-filter:blur(18px) saturate(1.8);backdrop-filter:blur(18px) saturate(1.8);
+      box-shadow:inset 0 1.2px 1.2px -.4px var(--gl2),inset 0 -1.2px 1.2px -.4px var(--gl2),-.5px 0 0 var(--gl3),.5px 0 0 var(--gl3),0 3px 12px var(--gl4);transition:transform .45s cubic-bezier(.3,1.9,.45,1)}
+    #zb svg{margin-left:-1px}
+    @media(min-width:700px) and (min-height:700px){#zb{left:-2px}}
     /* Sous le doigt : le bouton grossit et s'éclaire ; au relâchement, il reprend sa forme avec un léger rebond */
     #zb::after{content:"";position:absolute;inset:0;border-radius:50%;background:radial-gradient(circle at 50% 40%,var(--gl5),transparent 75%);opacity:0;transition:opacity .4s}
     #zb.on{transform:scale(1.2);transition:transform .16s cubic-bezier(.2,.8,.3,1)}
@@ -1648,8 +1650,8 @@ function buildHTML(d) {
     #zc{flex:1;min-height:0;touch-action:none;cursor:crosshair}
     #zc svg{width:100%;height:100%;margin:0}
     #zc .cur{stroke:var(--act);stroke-width:2;vector-effect:non-scaling-stroke}
-    :root{--act:#0066d6;--gl1:rgba(255,255,255,.95);--gl2:rgba(255,255,255,.62);--gl3:rgba(0,0,0,.08);--gl4:#fff;--gl5:rgba(0,102,214,.28)}
-    @media(prefers-color-scheme:dark){:root{--act:#4da3ff;--gl1:rgba(255,255,255,.2);--gl2:rgba(255,255,255,.12);--gl3:rgba(255,255,255,.14);--gl4:rgba(255,255,255,.5);--gl5:rgba(255,255,255,.55)}}
+    :root{--act:#0066d6;--gl1:rgba(255,255,255,.8);--gl2:#fff;--gl3:rgba(0,0,0,.07);--gl4:rgba(0,0,0,.1);--gl5:rgba(0,102,214,.28);--gl6:#111}
+    @media(prefers-color-scheme:dark){:root{--act:#4da3ff;--gl1:rgba(250,253,255,.137);--gl2:rgba(255,255,255,.34);--gl3:rgba(0,0,0,.55);--gl4:transparent;--gl5:rgba(255,255,255,.55);--gl6:#fff}}
     @media(min-width:700px) and (orientation:portrait){.zg{grid-template-columns:repeat(4,1fr)}}
     @media(orientation:landscape){#zv{display:grid;grid-template:auto 1fr/1fr 2.15fr}#zv[hidden]{display:none}.zh{grid-column:1/-1}#zr{min-height:0;align-self:start;max-height:100%}}
     @media(orientation:landscape) and (max-height:600px){#zr{padding:8px 12px}#zr .zg b{font-size:16px}.zg .b{font-size:12px!important}.zg{gap:4px 10px;margin-top:4px}#zr .tr{margin-top:6px;line-height:1.35;font-size:12px}}
@@ -1688,7 +1690,7 @@ function buildHTML(d) {
     addEventListener("resize", fitCharts)
   </script>
   <div id="zv" hidden>
-    <div class="zh"><button id="zb" aria-label="Retour"><svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path d="M14.5 5L7.5 12l7 7" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg></button><b id="zn"></b></div>
+    <div class="zh"><button id="zb" aria-label="Retour"><svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path d="M15.5 4L7.5 12l8 8" fill="none" stroke="var(--gl6)" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg></button><b id="zn"></b></div>
     <div id="zr"><div id="zt"></div><div id="zd"></div></div>
     <div id="zc"></div>
   </div>
