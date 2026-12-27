@@ -1,7 +1,12 @@
 #!/usr/bin/env python3
 """Fabrique terrains.json : coordonnées et pistes des terrains français (codes LFxx).
 
-Source : OurAirports (domaine public), https://ourairports.com/data/
+Sources :
+- SIA (AIP France, Licence Ouverte) pour les pistes, seuils décalés compris : voir sia.py ;
+- OurAirports (domaine public, https://ourairports.com/data/) pour les noms, les coordonnées des terrains,
+  et les pistes des terrains que le SIA ne publie pas.
+Les écarts entre les deux sont écrits dans ecarts.md, jamais corrigés en silence.
+
 Lancé par GitHub le 1er et le 16 du mois (.github/workflows/terrains.yml).
 En cas de source illisible ou incomplète, le script échoue et l'ancien fichier reste en place.
 """
@@ -16,8 +21,12 @@ import time
 import urllib.request
 from pathlib import Path
 
+import sia
+
 SOURCE = "https://raw.githubusercontent.com/davidmegginson/ourairports-data/main/"
-SORTIE = Path(__file__).resolve().parent.parent / "terrains.json"
+RACINE = Path(__file__).resolve().parent.parent
+SORTIE = RACINE / "terrains.json"
+ECARTS = RACINE / "ecarts.md"
 MIN_TERRAINS = 380  # environ 435 terrains fin 2025 : nettement moins = source incomplète
 MIN_AVEC_PISTES = 370
 
@@ -151,8 +160,119 @@ def construire(aeroports, pistes):
     return dict(sorted(terrains.items()))
 
 
+REVETEMENTS_SIA = {
+    "revêtue": "revêtue", "béton bitumineux": "revêtue", "enrobé bitumineux": "revêtue", "béton": "revêtue",
+    "macadam": "revêtue", "asphalte": "revêtue", "non revêtue": "non revêtue", "gazon": "herbe",
+}
+
+
+def valeur(extremite, indice):
+    return extremite[indice] if len(extremite) > indice else None
+
+
+def pistes_sia(terrain, publiees, ecarts):
+    """Pistes du terrain d'après le SIA, dans l'ordre des paires. Complète « ecarts » par les différences avec la base.
+
+    [[nom, cap vrai, est, nord, longueur, revêtement, seuil décalé, LDA], ...]
+    Seuil décalé en mètres depuis l'extrémité (0 : aucun). LDA : longueur utilisable à l'atterrissage, en mètres
+    (0 : pas d'atterrissage dans ce sens). Ce qui est inconnu vaut None ; les None de la fin sont retirés.
+    """
+    base = {e[0]: e for e in terrain["pistes"]}
+    resultat = []
+    for piste in publiees:
+        noms = [b["nom"] for b in piste["bouts"]]
+        titre = "/".join(noms)
+        connues = [base.pop(n, []) for n in noms]
+        if not any(connues):
+            ecarts.append((titre, "piste absente d'OurAirports : ajoutée"))
+        points = [
+            b["point"] and [round(x) for x in sia.metres((terrain["lat"], terrain["lon"]), b["point"])]
+            for b in piste["bouts"]
+        ]
+        if not all(points):
+            points = None
+        elif max(math.hypot(*p) for p in points) > 8000:
+            ecarts.append((titre, "extrémités publiées à plus de 8 km du terrain : non retenues"))
+            points = None
+        longueur, ancienne = piste["longueur"], next((valeur(c, 4) for c in connues if valeur(c, 4)), None)
+        if longueur and ancienne and abs(longueur - ancienne) > 30:
+            ecarts.append((titre, f"longueur {longueur} m au SIA, {ancienne} m dans OurAirports"))
+        sol, ancien = REVETEMENTS_SIA.get(piste["revetement"]), next((valeur(c, 5) for c in connues if valeur(c, 5)), None)
+        if sol and ancien and (sol == "revêtue") != (ancien == "revêtue"):
+            ecarts.append((titre, f"« {sol} » au SIA, « {ancien} » dans OurAirports"))
+        elif sol == "non revêtue" and ancien == "herbe":
+            sol = "herbe"  # même chose, en plus précis
+        calcul = None
+        if points:
+            calcul = math.degrees(math.atan2(points[1][0] - points[0][0], points[1][1] - points[0][1])) % 360
+        for i, (bout, connue) in enumerate(zip(piste["bouts"], connues)):
+            nom, numero = bout["nom"], int(bout["nom"][:2]) * 10
+            cap_seuils = None if calcul is None else (calcul + 180 * i) % 360
+            cap = next((c for c in (bout["cap"], cap_seuils, valeur(connue, 1)) if c is not None and ecart(c, numero) <= 15), numero)
+            cap = round(cap) % 360 or 360
+            if connue and ecart(cap, connue[1]) > 3:
+                ecarts.append((nom, f"cap vrai {cap}° au SIA, {connue[1]}° dans OurAirports"))
+            est, nord = points[i] if points else (None, None)
+            if points and valeur(connue, 3) is not None:
+                distance = math.dist(points[i], connue[2:4])
+                if distance > 100:
+                    ecarts.append((nom, f"extrémité à {round(distance)} m de celle d'OurAirports"))
+            extremite = [nom, cap, est, nord, longueur or ancienne, sol or ancien, bout["decale"], bout["lda"]]
+            while extremite[-1] is None:
+                extremite.pop()
+            resultat.append(extremite)
+    for nom in base:
+        ecarts.append((nom, "piste d'OurAirports absente du SIA : retirée"))
+    return resultat
+
+
+def completer(terrains, publies, remarques):
+    """Remplace les pistes par celles du SIA ; renvoie tous les écarts, par terrain."""
+    ecarts = {}
+    for code, terrain in terrains.items():
+        trouves = []
+        if code in publies and publies[code]["pistes"]:
+            arp = publies[code]["arp"]
+            distance = math.hypot(*sia.metres((terrain["lat"], terrain["lon"]), arp)) if arp else 0
+            if distance > 1000:
+                trouves.append(("", f"terrain à {round(distance)} m de la position du SIA"))
+            terrain["pistes"] = pistes_sia(terrain, publies[code]["pistes"], trouves)
+        else:
+            trouves.append(("", "terrain sans piste publiée par le SIA : données d'OurAirports conservées"))
+        if trouves:
+            ecarts[code] = trouves
+    for code in publies:
+        if code not in terrains and publies[code]["pistes"]:
+            ecarts.setdefault(code, []).append(("", "terrain publié par le SIA, absent d'OurAirports : non ajouté"))
+    for code, piste, texte in remarques:
+        if code in terrains:
+            ecarts.setdefault(code, []).append((piste, texte))
+    return dict(sorted(ecarts.items()))
+
+
+def rapport(terrains, ecarts, edition):
+    lignes = [
+        "# Écarts entre le SIA et OurAirports",
+        "",
+        f"Pistes : SIA, AIP France, édition du {edition:%d/%m/%Y}. Page refaite avec `terrains.json`, ne pas la modifier.",
+        "",
+        "Quand les deux sources diffèrent, c'est la valeur du SIA qui est utilisée.",
+        "Une valeur que le SIA publie mais qui se contredit elle-même est laissée vide.",
+        "",
+    ]
+    for code, trouves in ecarts.items():
+        nom = f" · {terrains[code]['nom']}" if code in terrains else ""
+        lignes.append(f"**{code}**{nom}")
+        lignes += [f"- {piste + ' : ' if piste else ''}{texte}" for piste, texte in trouves]
+        lignes.append("")
+    return "\n".join(lignes)
+
+
 def main():
     terrains = construire(telecharger("airports.csv"), telecharger("runways.csv"))
+    aujourdhui = datetime.datetime.now(datetime.timezone.utc).date()
+    edition, publies, remarques = sia.charger(aujourdhui)
+    ecarts = completer(terrains, publies, remarques)
     avec_pistes = sum(1 for t in terrains.values() if t["pistes"])
     if len(terrains) < MIN_TERRAINS or avec_pistes < MIN_AVEC_PISTES:
         sys.exit(f"Source incomplète : {len(terrains)} terrains, dont {avec_pistes} avec pistes. Fichier inchangé.")
@@ -160,13 +280,18 @@ def main():
         f"  {json.dumps(code)}: {json.dumps(t, ensure_ascii=False, separators=(',', ':'))}"
         for code, t in terrains.items()
     )
-    jour = datetime.datetime.now(datetime.timezone.utc).date().isoformat()
     texte = (
-        f'{{\n"maj": "{jour}",\n"source": "OurAirports (domaine public)",\n"terrains": {{\n{lignes}\n}}\n}}\n'
+        f'{{\n"maj": "{aujourdhui}",\n"sia": "{edition}",\n'
+        f'"source": "Pistes : SIA, AIP France (Licence Ouverte). Noms et positions : OurAirports (domaine public)",\n'
+        f'"terrains": {{\n{lignes}\n}}\n}}\n'
     )
     json.loads(texte)
     SORTIE.write_text(texte, encoding="utf-8")
+    ECARTS.write_text(rapport(terrains, ecarts, edition), encoding="utf-8")
+    bouts = [e for t in terrains.values() for e in t["pistes"]]
     print(f"{len(terrains)} terrains, dont {avec_pistes} avec pistes, {len(texte.encode()) // 1024} Ko")
+    print(f"Édition du SIA : {edition}. {len(bouts)} sens de piste, dont {sum(bool(valeur(e, 6)) for e in bouts)} avec "
+          f"seuil décalé et {sum(valeur(e, 7) is not None for e in bouts)} avec LDA. Écarts sur {len(ecarts)} terrains.")
 
 
 if __name__ == "__main__":

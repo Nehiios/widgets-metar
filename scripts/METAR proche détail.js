@@ -115,7 +115,7 @@ async function nearest(kind, loc, n) {
 // Coordonnées et pistes (caps vrais), refait par GitHub le 1er et le 16 du mois.
 // Copie gardée sur l'appareil pour le hors ligne, retéléchargée quand elle a plus de 7 jours.
 const TERRAINS_URL = "https://raw.githubusercontent.com/Nehiios/widgets-metar/main/terrains.json"
-const TERRAINS_V = 3 // 3 : avec la longueur et le revêtement des pistes ; une copie plus ancienne est retéléchargée
+const TERRAINS_V = 4 // 4 : pistes du SIA, avec seuils décalés et LDA ; une copie plus ancienne est retéléchargée
 let terrainsPromise = null
 const getTerrains = () => terrainsPromise || (terrainsPromise = loadTerrains())
 async function loadTerrains() {
