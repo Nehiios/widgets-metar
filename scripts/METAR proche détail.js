@@ -1395,6 +1395,9 @@ function buildHTML(d) {
     .hint{color:var(--sub);font-size:12px;margin:-2px 4px 8px}
     #zv{position:fixed;inset:0;z-index:9;display:flex;flex-direction:column;gap:10px;padding:6px 12px 14px;background:var(--bg);-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
     #zv[hidden]{display:none}
+    /* Pendant l'animation : ombre au bord, et fond prolongé vers le haut, derrière les boutons de Scriptable */
+    #zv.mv{pointer-events:none;box-shadow:-6px 0 26px rgba(0,0,0,.22)}
+    #zv.mv::before{content:"";position:absolute;left:0;right:0;bottom:100%;height:140px;background:var(--bg)}
     .zh{position:relative;display:flex;align-items:center;justify-content:center;min-height:44px}
     .zh b{font-size:17px}
     /* Bouton rond en verre, assorti à ceux de Scriptable (✕ et partage) */
@@ -1510,25 +1513,52 @@ function buildHTML(d) {
         show(sel)
       }
       function open(b) {
+        settle()
         box = b; data = JSON.parse($("z-" + b.dataset.k).textContent)
         // Au départ : le dernier relevé, ou l'heure actuelle pour un TAF
         var past = data.s.filter(function (o) { return o.t <= data.now })
         sel = data.kind === "taf" || !past.length ? Date.now() / 1000 : past[past.length - 1].t
         $("zn").textContent = data.title
         scroll = scrollY
-        // La page est masquée, sinon elle resterait visible en haut, derrière la barre d'état et les boutons de Scriptable
-        $("pg").hidden = true
         $("zv").hidden = false
-        scrollTo(0, 0)
         document.body.style.overflow = "hidden"
         draw()
+        // La page est masquée à la fin, sinon elle resterait visible en haut, derrière la barre d'état et les boutons de Scriptable
+        slide(true, function () { $("pg").hidden = true; scrollTo(0, 0) })
       }
       function close() {
-        $("zv").hidden = true; $("zc").innerHTML = ""; box = null
+        settle()
+        if (!box) return
+        box = null
         $("pg").hidden = false
-        document.body.style.overflow = ""
         fitCharts() // l'écran a pu tourner entre-temps
         scrollTo(0, scroll)
+        slide(false, function () {
+          $("zv").hidden = true; $("zc").innerHTML = ""
+          document.body.style.overflow = ""
+        })
+      }
+      // Glissement à la manière d'iOS : l'écran agrandi arrive par la droite et y repart, la page bouge un peu dessous
+      var anims = [], end = null
+      function slide(opening, done) {
+        end = done
+        if (matchMedia("(prefers-reduced-motion:reduce)").matches || !$("zv").animate) return settle()
+        var o = { duration: opening ? 380 : 340, easing: "cubic-bezier(.32,.72,0,1)", fill: "both", direction: opening ? "normal" : "reverse" }
+        if (!opening) o.easing = "cubic-bezier(1,0,.68,.28)" // même courbe, lue à l'envers
+        $("zv").classList.add("mv")
+        anims = [$("zv").animate([{ transform: "translateX(100%)" }, { transform: "none" }], o),
+          $("pg").animate([{ transform: "none", opacity: 1 }, { transform: "translateX(-28%)", opacity: 0.55 }], o)]
+        anims[0].onfinish = settle
+      }
+      // Termine l'animation en cours, tout de suite si un autre toucher arrive avant la fin
+      function settle() {
+        if (!end) return
+        var done = end
+        end = null
+        done()
+        anims.forEach(function (a) { a.onfinish = null; a.cancel() })
+        anims = []
+        $("zv").classList.remove("mv")
       }
       document.querySelectorAll(".zoom").forEach(function (b) {
         b.addEventListener("click", function () { open(b) })
@@ -1536,7 +1566,7 @@ function buildHTML(d) {
       })
       $("zb").addEventListener("click", close)
       addEventListener("keydown", function (e) { if (box && e.key === "Escape") close() })
-      addEventListener("resize", function () { if (box) draw() })
+      addEventListener("resize", function () { settle(); if (box) draw() })
       var on = false
       function move(e) {
         var s = scale(), v = svg.viewBox.baseVal
