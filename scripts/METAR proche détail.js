@@ -115,7 +115,7 @@ async function nearest(kind, loc, n) {
 // Coordonnées et pistes (caps vrais), refait par GitHub le 1er et le 16 du mois.
 // Copie gardée sur l'appareil pour le hors ligne, retéléchargée quand elle a plus de 7 jours.
 const TERRAINS_URL = "https://raw.githubusercontent.com/Nehiios/widgets-metar/main/terrains.json"
-const TERRAINS_V = 2 // 2 : avec la position des pistes ; une copie plus ancienne est retéléchargée
+const TERRAINS_V = 3 // 3 : avec la longueur et le revêtement des pistes ; une copie plus ancienne est retéléchargée
 let terrainsPromise = null
 const getTerrains = () => terrainsPromise || (terrainsPromise = loadTerrains())
 async function loadTerrains() {
@@ -156,7 +156,7 @@ function parseRunwayIds(list) {
 async function getRunways(icao) {
   if (RUNWAYS_MANUAL[icao]) return parseRunwayIds(RUNWAYS_MANUAL[icao].split(",").map(s => s.trim()))
   const terrain = (await getTerrains())[icao]
-  if (terrain && terrain.pistes.length) return terrain.pistes.map(([name, hdg, x, y]) => ({ name, hdg, x, y }))
+  if (terrain && terrain.pistes.length) return terrain.pistes.map(([name, hdg, x, y, len, srf]) => ({ name, hdg, x, y, len, srf }))
 
   const path = P("runways_cache_v2.json")
   let cache = {}
@@ -192,7 +192,7 @@ async function attachHistory(metars) {
       const v = visSM(x)
       const vis = cavok || String(x.visib).includes("+") ? 10 : v === null ? null : Math.min(10, v * 1.609)
       const c = ceilingFt(x)
-      return { t: x.obsTime, vis, ceil: c === null ? 5000 : Math.min(5000, c), noCeil: c === null || c > 5000, unk: noCloudData(x), wdir: x.wdir, wspd: x.wspd, wgst: x.wgst,
+      return { t: x.obsTime, vis, ceil: c === null ? 5000 : Math.min(5000, c), noCeil: c === null || c > 5000, unk: noCloudData(x), wdir: x.wdir, wspd: x.wspd, wgst: x.wgst, sec: windSector(x),
         visTxt: visText(x), ceilTxt: c !== null ? c + " ft" : noCloudData(x) ? "Non mesuré" : "Aucun", cat: flightCat(x) }
     })
   await Promise.all(metars.map(async m => {
@@ -1139,13 +1139,14 @@ function badgeColors(x, cat) {
 }
 // Plan des pistes à leur vraie place (nord en haut), quand le fichier des terrains donne la position
 // d'au moins deux pistes. La piste retenue est en foncé, les autres en clair ; sans piste retenue
-// (best absent), toutes au même niveau. Sinon : null.
-function rwyPlan(m, best) {
+// (best absent), toutes au même niveau. Sinon : null. big : pour le schéma agrandi (une piste suffit, textes et traits plus fins).
+function rwyPlan(m, best, big) {
+  const S = big ? { r: 27, on: 6.4, off: 5, w: [6.2, 5, 0.7, 4.8, 3.8] } : { r: 23, on: 9, off: 7.5, w: [8, 6, 0.9, 5, 3.5] }
   const pos = m._rwys.filter(e => typeof e.x === "number")   // les deux extrémités d'une piste se suivent
-  if (pos.length < 4 || (best && !pos.some(e => e.name === best))) return null
+  if (pos.length < (big ? 2 : 4) || (best && !pos.some(e => e.name === best))) return null
   const xs = pos.map(e => e.x), ys = pos.map(e => e.y)
   const cx = (Math.min(...xs) + Math.max(...xs)) / 2, cy = (Math.min(...ys) + Math.max(...ys)) / 2
-  const k = 23 / Math.max(...pos.map(e => Math.hypot(e.x - cx, e.y - cy)))
+  const k = S.r / Math.max(...pos.map(e => Math.hypot(e.x - cx, e.y - cy)))
   const pts = pos.map(e => ({ name: e.name, x: (e.x - cx) * k, y: (cy - e.y) * k }))
   const pairs = []
   for (let i = 0; i < pts.length; i += 2) pairs.push([pts[i], pts[i + 1]])
@@ -1153,22 +1154,22 @@ function rwyPlan(m, best) {
   pairs.sort((p, q) => isBest(p) - isBest(q))                // la piste retenue passe au-dessus
   const seg = ([a, b], w, c, extra = "") => `<line x1="${a.x.toFixed(1)}" y1="${a.y.toFixed(1)}" x2="${b.x.toFixed(1)}" y2="${b.y.toFixed(1)}" stroke="${c}" stroke-width="${w}"${extra}/>`
   const strips = pairs.map(p => isBest(p)
-    ? seg(p, 8, "var(--card)") + seg(p, 6, "var(--rwy)") + seg(p, 0.9, "#fff", ' stroke-dasharray="3 2.5"')
-    : seg(p, 5, "var(--card)") + seg(p, 3.5, best ? "var(--rwy2)" : "var(--rwy)")).join("")
+    ? seg(p, S.w[0], "var(--card)") + seg(p, S.w[1], "var(--rwy)") + seg(p, S.w[2], "#fff", ' stroke-dasharray="3 2.5"')
+    : seg(p, S.w[3], "var(--card)") + seg(p, S.w[4], best ? "var(--rwy2)" : "var(--rwy)")).join("")
 
   // Numéros au bout des pistes, ou à côté du bout si la place est prise (autre piste, numéro, flèche).
   // Sans place libre, celui d'une piste non retenue est omis.
   const wa = m.wdir * Math.PI / 180
-  const boxes = best ? [{ x: 43 * Math.sin(wa), y: -43 * Math.cos(wa), w: 4, h: 4 }] : []
+  const boxes = best && !big ? [{ x: 43 * Math.sin(wa), y: -43 * Math.cos(wa), w: 4, h: 4 }] : []
   const dots = pairs.flatMap(([a, b]) => Array.from({ length: 41 }, (_, i) => ({ a, x: a.x + (b.x - a.x) * i / 40, y: a.y + (b.y - a.y) * i / 40 })))
   const free = (b, own) => !boxes.some(q => Math.abs(q.x - b.x) < q.w + b.w + 1 && Math.abs(q.y - b.y) < q.h + b.h + 1)
     && !dots.some(q => q.a !== own && Math.abs(q.x - b.x) < b.w + 1.5 && Math.abs(q.y - b.y) < b.h + 1.5)
   const labels = pairs.slice().reverse().map(p => p.map((e, i) => {
     const o = p[1 - i], on = isBest(p), d = Math.hypot(e.x - o.x, e.y - o.y) || 1
     const ux = (e.x - o.x) / d, uy = (e.y - o.y) / d
-    const fs = on ? 9 : 7.5, w = e.name.length * fs * 0.31, h = fs * 0.38
+    const fs = on ? S.on : S.off, w = e.name.length * fs * 0.31, h = fs * 0.38
     const spot = (vx, vy, back, off) => {
-      const gap = off + Math.min(w / (Math.abs(vx) || 1e-6), h / (Math.abs(vy) || 1e-6))
+      const gap = big && back ? off + w * Math.abs(vx) + h * Math.abs(vy) : off + Math.min(w / (Math.abs(vx) || 1e-6), h / (Math.abs(vy) || 1e-6))
       return { x: e.x - ux * back + vx * gap, y: e.y - uy * back + vy * gap, w, h }
     }
     const spots = [spot(ux, uy, 0, 2), spot(-uy, ux, 4, 4), spot(uy, -ux, 4, 4)]
@@ -1232,7 +1233,7 @@ function rwySVG(m) {
     ${cap(67, force, 12, x.rwy || x.vrb ? "--wind" : "--sub", 700)}${sector ? cap(79, sector.txt, 10, "--sub", 600) : ""}</svg>`
 }
 
-function metarCard(m, place, age, chart) {
+function metarCard(m, place, age, chart, rwy = rwySVG(m)) {
   const cat = flightCat(m), c = ceilingFt(m), xw = xwindText(m), bc = badgeColors(m, cat)
   // La ou les valeurs qui dégradent la catégorie prennent sa couleur
   const bad = k => cat !== "VFR" && cat !== "?" && k === cat
@@ -1245,7 +1246,7 @@ function metarCard(m, place, age, chart) {
     <div class="top"><div class="g">
       ${cell("Vent", windText(m))}${cell("Visibilité", visText(m), bad(catFrom(null, visSM(m))))}
       ${cell("Plafond", c !== null ? c + " ft" : noCloudData(m) ? "Non mesuré" : "Aucun", bad(catFrom(c, null)))}${cell("QNH", m.altim ? String(Math.round(m.altim)) : "–")}
-    </div>${rwySVG(m)}</div>
+    </div>${rwy}</div>
     <div class="dec">${xw ? esc(xw.replace("🛬 ", "")) + "<br>" : ""}${num(m.temp)} / point de rosée ${num(m.dewp)}${fog ? " &nbsp;" + fog : ""} &nbsp; ${esc(cloudText(m))}</div>${trendHTML(m)}
     <pre>${esc(m.rawOb)}</pre>
     ${chart}</div>`
@@ -1256,7 +1257,7 @@ function metarCard(m, place, age, chart) {
 // Chaque graphique est redessiné pour l'écran tenu droit (p) et couché (l) ; la page choisit selon l'orientation.
 const ZOOMS = (() => {
   const { width, height } = Device.screenSize(), s = Math.min(width, height), l = Math.max(width, height)
-  const size = (id, w, h) => { const W = Math.max(320, w / 1.3); return { id, W: Math.round(W), H: Math.round(h * W / w) } }
+  const size = (id, w, h) => { const W = Math.max(320, w / 1.3); return { id, W: Math.round(W), H: Math.round(h * W / w), full: (id === "p" ? s : l) - 24 } }
   return [size("p", s - 24, Math.min(l * (s < 700 ? 0.58 : 0.72), (s - 24) * 1.4)), size("l", (l - 24) * 0.68, s - 110)]
 })()
 // Limites du tracé, lues par la page pour convertir la position du doigt en heure
@@ -1266,10 +1267,10 @@ function zoomBox(key, draw) {
   if (!svg.startsWith("<svg")) return svg
   return `<div class="zoom" data-k="${key}" role="button" tabindex="0" aria-label="Agrandir le graphique">${svg}${ZOOMS.map(z => `<template data-o="${z.id}">${draw(z)}</template>`).join("")}</div>`
 }
-// Valeurs de la page agrandie : une liste { t, h } par bulletin (h absent : identique au précédent)
+// Valeurs de la page agrandie : une liste { t, h, n } par bulletin (h absent : identique au précédent ; n : début du titre, s'il ne suit pas la règle)
 function zoomData(key, title, kind, list) {
   let last = null
-  const s = list.map(({ t, h }) => { const o = h === last ? { t } : { t, h }; last = h; return o })
+  const s = list.map(({ t, h, n }) => { const o = h === last ? { t, n } : { t, h, n }; last = h; return o })
   return `<script type="application/json" id="z-${key}">${JSON.stringify({ title, kind, now: Date.now() / 1000, s }).replace(/</g, "\\u003c")}</script>`
 }
 function zoomCat(x, cat, t) {
@@ -1296,8 +1297,9 @@ function metarCharts(m, i) {
 
 // Prévision du TAF à l'instant tt. Même règle que la frise : un BECMG qui dégrade (ou renforce le vent)
 // compte dès son début, sinon à sa fin ; tant qu'il est en cours, il est aussi écrit en dessous.
-function tafAt(t, fc, tt) {
-  if ((t.validTimeFrom && tt < t.validTimeFrom) || (t.validTimeTo && tt > t.validTimeTo)) return "<p>Hors de la période de validité du TAF.</p>"
+// Rend { st, wind, extra }, ou null hors de la période de validité.
+function tafStateAt(t, fc, tt) {
+  if ((t.validTimeFrom && tt < t.validTimeFrom) || (t.validTimeTo && tt > t.validTimeTo)) return null
   const isTempo = f => (f.fcstChange === "TEMPO" || f.fcstChange === "PROB" || f.probability) && f.fcstChange !== "FM" && f.fcstChange !== "BECMG"
   const force = w => w ? Math.max(w.wspd, w.wgst || 0) : -1
   let st = {}, wind = null
@@ -1315,6 +1317,14 @@ function tafAt(t, fc, tt) {
     const prob = f.probability || (f.fcstChange === "PROB" ? 30 : 0)
     extra.push({ f, name: [prob ? "PROB" + prob : "", f.fcstChange === "TEMPO" ? "TEMPO" : ""].filter(Boolean).join(" "), to: f.timeTo, cat: stateCat(merge(st, f)) })
   }
+  return { st, wind, extra }
+}
+// Périodes du TAF dans l'ordre. La NOAA laisse visib vide quand la période ne parle pas de visibilité : celle d'avant reste valable
+const tafPeriods = t => (t.fcsts || []).map(f => f.visib === "" ? { ...f, visib: null } : f).sort((a, b) => a.timeFrom - b.timeFrom)
+function tafAt(t, fc, tt) {
+  const now = tafStateAt(t, fc, tt)
+  if (!now) return "<p>Hors de la période de validité du TAF.</p>"
+  const { st, wind, extra } = now
   const ceil = s => { const c = ceilingFt(s); return c === null ? "Aucun" : c + " ft" }
   const lines = extra.map(({ f, name, to, cat }) => {
     const own = merge({}, f)
@@ -1327,16 +1337,154 @@ function tafAt(t, fc, tt) {
 function tafCharts(t, i) {
   const key = "t" + i, charts = zoomBox(key, z => tafCeilSVG(t, z)) + zoomBox(key, z => tafWindSVG(t, z))
   if (!charts) return ""
-  // La NOAA laisse visib vide quand la période ne parle pas de visibilité : celle d'avant reste valable
-  const fc = (t.fcsts || []).map(f => f.visib === "" ? { ...f, visib: null } : f).sort((a, b) => a.timeFrom - b.timeFrom)
+  const fc = tafPeriods(t)
   const t0 = Math.floor(Date.now() / 3600000) * 3600, list = []
   for (let tt = t0; tt <= t0 + CEIL_H * 3600; tt += 600) list.push({ t: tt, h: tafAt(t, fc, tt) })
   return charts + zoomData(key, "TAF " + t.icaoId, "taf", list)
 }
 
+// ---------- Pistes agrandies ----------
+// Toucher le schéma des pistes l'ouvre en grand, avec le vent sur chaque sens de piste et un curseur d'heure :
+// relevés METAR jusqu'à maintenant, puis TAF du même terrain, sinon tendance du dernier METAR.
+const windForce = w => Math.max(w.wspd, w.wgst || 0)
+const isWind = w => !!w && windNum(w.wspd) && (w.wspd === 0 || w.wdir === "VRB" || windNum(w.wdir))
+
+// Une seule piste par orientation, croisées au centre aux bons caps : quand les positions ne sont pas toutes connues
+function crossedRunways(ends, best) {
+  const num = e => parseInt(e.name), done = new Set(), out = [], r = Math.PI / 180
+  for (const e of ends.slice().sort((a, b) => (b.name === best) - (a.name === best))) {
+    if (done.has(num(e) % 18)) continue
+    done.add(num(e) % 18)
+    const o = ends.find(o => num(o) !== num(e) && num(o) % 18 === num(e) % 18) || { name: "" }
+    const x = -Math.sin(e.hdg * r), y = -Math.cos(e.hdg * r)
+    out.push({ ...e, x, y }, { ...o, x: -x, y: -y })
+  }
+  return out
+}
+
+// Grand schéma, nord en haut. w : vent affiché ; peak : TEMPO, PROB ou BECMG le plus fort, en pointillés s'il vient d'ailleurs
+function rwyBigSVG(m, w, peak, sector) {
+  const ends = m._rwys, best = (crosswind({ _rwys: ends, ...w }) || {}).rwy, RING = 44, r = Math.PI / 180
+  const placed = ends.every(e => typeof e.x === "number")
+  const plan = rwyPlan({ _rwys: placed ? ends : crossedRunways(ends, best) }, best, true)
+  const pt = (d, q = RING) => `${(q * Math.sin(d * r)).toFixed(1)} ${(-q * Math.cos(d * r)).toFixed(1)}`
+  const gap = (a, b) => Math.abs((a - b + 540) % 360 - 180)
+  let ring = `<circle r="${RING}" fill="none" stroke="var(--line)" stroke-width=".5"/>`
+  for (let d = 0; d < 360; d += 30) ring += `<path d="M${pt(d)}L${pt(d, d % 90 ? 42.2 : 41)}" stroke="var(--sub)" stroke-width=".5"/>`
+  const from = [w, peak].filter(x => x && x.wspd && windNum(x.wdir)).map(x => x.wdir)
+  for (const [d, n] of [[0, "N"], [90, "E"], [180, "S"], [270, "O"]]) {
+    if (from.some(f => gap(f, d) < 11)) continue           // place prise par une flèche
+    ring += `<text x="${(49.5 * Math.sin(d * r)).toFixed(1)}" y="${(1.7 - 49.5 * Math.cos(d * r)).toFixed(1)}" text-anchor="middle" font-size="4.8" font-weight="600" fill="var(--sub)">${n}</text>`
+  }
+  // Comme sur le petit schéma, la flèche s'allonge et s'épaissit avec la force du vent
+  const arrow = (x, dash) => {
+    const k = Math.max(0, Math.min(1, (x.wspd - 5) / 25)), f = v => v.toFixed(1), tip = -42.5, h = 3 + 1.4 * k, end = f(tip - 6.5 - 7.5 * k)
+    const head = `M${f(-h)} ${f(tip - h)}L0 ${tip}L${f(h)} ${f(tip - h)}`, sw = f(1.7 + 1.1 * k)
+    return `<g transform="rotate(${x.wdir})" fill="none" stroke-linecap="round" stroke-linejoin="round"><path d="M0 ${end}V${tip}${head}" stroke="var(--card)" stroke-width="${f(3.2 + 1.1 * k)}"/><g stroke="var(--wind)" stroke-width="${dash ? 1.3 : sw}"><path d="M0 ${end}V${dash ? tip - 5 : tip}"${dash ? ' stroke-dasharray=".1 2.7"' : ""}/><path d="${head}"/></g></g>`
+  }
+  let wind = ""
+  if (w.wspd && w.wdir === "VRB") wind += `<circle r="${RING}" fill="none" stroke="var(--wind)" stroke-width="2" stroke-dasharray="5 4.21"/>`
+  if (sector) wind += `<path d="M${pt(sector.from)}A${RING} ${RING} 0 ${(sector.to - sector.from + 360) % 360 > 180 ? 1 : 0} 1 ${pt(sector.to)}" fill="none" stroke="var(--wind)" stroke-width="3" opacity=".45"/>`
+  if (peak && peak.wspd && windNum(peak.wdir) && !(windNum(w.wdir) && w.wspd && gap(peak.wdir, w.wdir) < 5)) wind += arrow(peak, true)
+  if (w.wspd && windNum(w.wdir)) wind += arrow(w)
+  return `<svg viewBox="-60 -56 120 112" role="img" aria-label="${best ? `Piste la plus favorable : ${best}` : "Schéma des pistes"}">${ring}${plan || ""}${wind}</svg>`
+}
+
+// Tableau : vent dans l'axe et de travers pour chaque sens de piste. top : vent le plus fort de l'heure, en orange ;
+// room : garde sa ligne même vide, pour que rien ne bouge sous le doigt
+function rwyTable(m, rows, w, top, room) {
+  const best = (crosswind({ _rwys: m._rwys, ...w }) || {}).rwy, r = Math.PI / 180
+  const cells = (x, spd, hdg, unit) => {
+    if (!isWind(x)) return ["–", "–"]
+    if (x.wspd === 0 && !x.wgst) return ["calme", "calme"]
+    if (x.wdir === "VRB" || !windNum(x.wdir)) return ["variable", `jusqu'à ${spd}${unit}`]
+    const a = (x.wdir - hdg) * r, h = Math.round(spd * Math.cos(a)), c = Math.round(spd * Math.sin(a))
+    return [`${h >= 0 ? "face" : "arrière"} ${Math.abs(h)}${unit}`, `${Math.abs(c)}${unit}${c ? c > 0 ? " droite" : " gauche" : ""}`]
+  }
+  const line = e => {
+    const a = cells(w, w.wspd, e.hdg, " kt"), b = top ? cells(top, windForce(top), e.hdg, "") : ["", ""]
+    const em = t => room ? `<em>${t || "&nbsp;"}</em>` : ""
+    const info = [e.len ? e.len + " m" : "", e.srf || ""].filter(Boolean).join(" · ")
+    return `<div class="rl${e.name === best ? " on" : ""}"><div><b>${esc(e.name)}</b><small>${esc(info)}</small></div><div><span>${a[0]}</span>${em(b[0])}</div><div><span>${a[1]}</span>${em(b[1])}</div></div>`
+  }
+  return `<div class="rt"><div class="rl th"><div>Piste</div><div>Dans l'axe</div><div>Travers</div></div>${rows.map(line).join("")}${room ? `<p>${top ? `En orange : ${esc(top.name)}` : "&nbsp;"}</p>` : ""}</div>`
+}
+
+// Curseur d'heure : vent relevé en trait plein, prévu en pointillés, hachures = jusqu'au plus fort des TEMPO, PROB ou rafales prévues
+function rwyTimeSVG(list, now, id, z) {
+  const W = Math.round(Math.max(320, z.full / 1.3)), L = 20, R = 14, y0 = 6, yb = 46, t0 = list[0].t, t1 = Math.max(list[list.length - 1].t, now + 600)
+  const X = t => L + (t - t0) / (t1 - t0) * (W - L - R), max = Math.max(20, ...list.map(o => Math.max(isWind(o.w) ? o.w.wspd : 0, o.top ? windForce(o.top) : 0)))
+  const Y = v => yb - v / max * (yb - y0), f = v => v.toFixed(1), past = list.filter(o => o.t <= now), next = list.filter(o => o.t > now)
+  const path = l => l.filter(o => isWind(o.w) && !o.trend).map(o => `${f(X(o.t))},${f(Y(o.w.wspd))}`).join(" ")
+  const lastObs = past.filter(o => isWind(o.w)).pop(), low = o => o.trend ? (lastObs ? lastObs.w.wspd : 0) : o.w.wspd
+  let hatch = ""
+  next.forEach((o, i) => {
+    if (!o.top || windForce(o.top) <= low(o)) return
+    const a = X(i ? o.t : now), b = X(next[i + 1] ? next[i + 1].t : o.t)
+    hatch += `<rect x="${f(a)}" y="${f(Y(windForce(o.top)))}" width="${f(b - a)}" height="${f(Y(low(o)) - Y(windForce(o.top)))}" fill="url(#rh-${id}${z.id})"/>`
+  })
+  const gusts = past.filter(o => isWind(o.w) && o.w.wgst).map(o => `<circle cx="${f(X(o.t))}" cy="${f(Y(o.w.wgst))}" r="1.6" fill="var(--wind)"/>`).join("")
+  const step = (t1 - t0 > 10 * 3600 ? 3 : t1 - t0 > 5 * 3600 ? 2 : 1) * 3600
+  let ticks = ""
+  for (let t = Math.ceil(t0 / step) * step; t <= t1; t += step) ticks += `<text x="${f(X(t))}" y="59" text-anchor="middle" class="ax">${String(new Date(t * 1000).getUTCHours()).padStart(2, "0")}Z</text>`
+  return `<svg class="hist" viewBox="0 0 ${W} 62" ${plotData(t0, t1, L, W - R, 3, yb)} role="img" aria-label="Curseur d'heure">
+    <defs><pattern id="rh-${id}${z.id}" width="4" height="4" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line y2="4" stroke="var(--wind)" stroke-width="1.6"/></pattern></defs>
+    <rect x="${L}" y="3" width="${f(X(now) - L)}" height="${yb - 3}" fill="var(--sub)" opacity=".13"/>${hatch}
+    <line x1="${L}" x2="${W - R}" y1="${yb}" y2="${yb}" stroke="var(--line)" stroke-width="1"/>
+    <polyline points="${path(past)}" fill="none" stroke="var(--fg)" stroke-width="1.5" stroke-linejoin="round"/>
+    <polyline points="${path(next)}" fill="none" stroke="var(--fg)" stroke-width="1.5" stroke-dasharray="3 3"/>${gusts}${ticks}</svg>`
+}
+
+// Schéma de la carte, à toucher pour l'agrandir. tafs : pour trouver celui du même terrain
+function rwyZoom(m, i, tafs) {
+  const small = rwySVG(m), ends = m._rwys || []
+  if (!small) return ""
+  const now = Date.now() / 1000, hz = t => zulu(new Date(t * 1000)), key = "r" + i
+  const extra = (name, x, from, to, t) => ({ name, wdir: x.wdir, wspd: x.wspd, wgst: x.wgst, when: from > t ? `de ${hz(from)} à ${hz(to)}` : `${name.startsWith("BECMG") ? "d'ici" : "jusqu'à"} ${hz(to)}` })
+  const trends = windTrends(m)
+  const trendAt = (t, src) => trends.filter(x => t <= x.to && (t >= x.from || t === m.obsTime)).map(x => extra(x.type + src, x, x.from, x.to, t))
+  const hist = (m._hist && m._hist.length ? m._hist : [{ t: m.obsTime, wdir: m.wdir, wspd: m.wspd, wgst: m.wgst, sec: windSector(m) }])
+    .filter(h => h.t === m.obsTime || h.t >= now - HIST_H * 3600)
+  const list = hist.map(h => ({ t: h.t, w: h, sec: h.sec, extras: h.t === m.obsTime ? trendAt(h.t, "") : [] }))
+  // Après maintenant : le TAF du terrain, avec la tendance du dernier METAR tant qu'elle court
+  const taf = tafs.find(t => t.icaoId === m.icaoId), fc = taf ? tafPeriods(taf) : [], first = Math.floor(now / 600) * 600 + 600
+  for (let t = first; t <= now + CEIL_H * 3600; t += 600) {
+    const s = taf && tafStateAt(taf, fc, t)
+    if (s && isWind(s.wind)) {
+      const own = s.extra.filter(e => isWind(e.f)).map(e => extra(e.name, e.f, e.f.timeFrom, e.to, t))
+      const seen = own.map(windText)
+      list.push({ t, w: s.wind, n: "Prévision à ", extras: own.concat(trendAt(t, " du METAR").filter(x => !seen.includes(windText(x)))) })
+    } else {
+      const on = trendAt(t, "").sort((a, b) => windForce(b) - windForce(a))
+      if (on.length) list.push({ t, w: on[0], extras: on, trend: true })
+    }
+  }
+  for (const o of list) {
+    // Vent le plus fort de l'heure : rafales du vent affiché, ou TEMPO, PROB, BECMG
+    const all = o.extras.map(x => ({ ...x, name: `${x.name} ${windText(x)}${x.wgst ? ", au plus fort des rafales" : ""}` }))
+    if (isWind(o.w) && o.w.wgst && !o.trend) all.unshift({ ...o.w, name: `rafales à ${o.w.wgst} kt` })
+    const top = all.sort((a, b) => windForce(b) - windForce(a))[0]
+    const more = top && (!isWind(o.w) || windForce(top) > o.w.wspd || (windNum(top.wdir) && top.wspd && top.wdir !== o.w.wdir))
+    if (more) o.top = top
+  }
+  list.sort((a, b) => a.t - b.t)
+  const room = list.some(o => o.top)
+  // Ordre du tableau fixé à l'ouverture : la meilleure piste du dernier relevé, son autre sens, puis les suivantes
+  const best = (crosswind(m) || {}).rwy, pairs = []
+  for (let k = 0; k < ends.length; k += 2) pairs.push(ends.slice(k, k + 2).sort((a, b) => (b.name === best) - (a.name === best)))
+  const rows = pairs.sort((a, b) => (b[0].name === best) - (a[0].name === best)).flat()
+  const items = list.map(o => {
+    const lines = o.extras.map(x => `<div>${esc(x.name)} ${esc(windText(x))} <small>${x.when}</small></div>`).join("")
+    const strongest = o.extras.slice().sort((a, b) => windForce(b) - windForce(a))[0]
+    return { t: o.t, n: o.n, h: `<div class="rc"><b>${esc(windText(o.w))}</b><div class="rx">${lines}</div></div><div class="rs">${rwyBigSVG(m, o.w, strongest, isWind(o.w) && windNum(o.w.wdir) ? o.sec : null)}</div>${rwyTable(m, rows, o.w, o.top, room)}` }
+  })
+  const slider = ZOOMS.map(z => `<template data-o="${z.id}">${rwyTimeSVG(list, now, m.icaoId, z)}</template>`).join("")
+  return `<div class="zoom rz" data-k="${key}" role="button" tabindex="0" aria-label="Agrandir le schéma des pistes">${small}${slider}</div>` + zoomData(key, "Pistes " + m.icaoId, "rwy", items)
+}
+
 function buildHTML(d) {
   const place = x => `${esc(nameElev(x))}, à ${Math.round(x._d)} km`
-  const metarCards = d.metars.map((m, i) => metarCard(m, place(m), `il y a ${ageMin(m)} min`, metarCharts(m, i))).join("") || `<p class="s">Aucun METAR à proximité.</p>`
+  const metarCards = d.metars.map((m, i) => metarCard(m, place(m), `il y a ${ageMin(m)} min`, metarCharts(m, i), rwyZoom(m, i, d.tafs))).join("") || `<p class="s">Aucun METAR à proximité.</p>`
 
   const tafCards = d.tafs.map((t, i) => `<div class="card">
       <div class="h"><b>${esc(t.icaoId)}</b><span class="b" style="background:var(--rwy)">TAF</span><span class="age">${esc(aeroText(t))}</span></div>
@@ -1422,14 +1570,34 @@ function buildHTML(d) {
     #zc{flex:1;min-height:0;touch-action:none;cursor:crosshair}
     #zc svg{width:100%;height:100%;margin:0}
     #zc .cur{stroke:var(--act);stroke-width:2;vector-effect:non-scaling-stroke}
+    /* Pistes agrandies : vent, schéma et tableau, puis le curseur d'heure en bas */
+    .rz{flex:none;width:112px}
+    #zv.rv #zr{flex:1;min-height:0;display:flex;flex-direction:column;background:none;border-radius:0;padding:0}
+    #zv.rv #zt{background:var(--card);border-radius:14px 14px 0 0;padding:12px 14px 0}
+    #zv.rv #zd{display:contents}
+    #zv.rv #zc{flex:none}#zv.rv #zc svg{height:auto;display:block;overflow:visible}
+    .rc{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;align-content:flex-start;gap:2px 12px;min-height:var(--rc,0);box-sizing:border-box;padding:5px 14px 11px;border-radius:0 0 14px 14px;background:var(--card)}
+    .rc>b{font-size:21px;font-weight:650;font-variant-numeric:tabular-nums}
+    .rx{color:var(--wind);font-size:13px;font-weight:650;line-height:1.45;margin-left:auto}.rx small{font-size:12px;font-weight:400}
+    .rs{--card:var(--bg);flex:1 1 0;min-height:230px;margin:8px 0;display:flex}.rs svg{width:100%;height:100%}
+    .rt{background:var(--card);border-radius:14px;padding:6px 8px 8px;font-variant-numeric:tabular-nums}
+    .rl{display:grid;grid-template-columns:1.2fr 1fr 1fr;gap:8px;align-items:center;padding:3px 8px;border-radius:8px;font-size:14px;line-height:1.25}
+    .rl>:first-child{display:flex;align-items:center}.rl b{flex:none;width:44px;font-size:18px}.rl small{font-size:11px;line-height:1.15;color:var(--sub)}
+    .rl span{display:block;font-weight:600}.rl em{display:block;font-style:normal;font-size:12px;color:var(--wind)}
+    .rl.on{background:color-mix(in srgb,var(--act) 17%,transparent);box-shadow:inset 3px 0 var(--act)}
+    .rl.th{font-size:12px;color:var(--sub)}
+    #zr .rt p{margin:4px 8px 0;font-size:11px;color:var(--wind)}
+    #zc .knob{fill:var(--act);stroke:#fff;stroke-width:2}
     :root{--act:#0066d6;--gl1:rgba(255,255,255,.8);--gl2:#fff;--gl3:rgba(0,0,0,.07);--gl4:rgba(0,0,0,.1);--gl5:rgba(0,102,214,.28);--gl6:#111}
     @media(prefers-color-scheme:dark){:root{--act:#4da3ff;--gl1:rgba(250,253,255,.137);--gl2:rgba(255,255,255,.34);--gl3:rgba(0,0,0,.55);--gl4:transparent;--gl5:rgba(255,255,255,.55);--gl6:#fff}}
     @media(min-width:700px) and (orientation:portrait){.zg{grid-template-columns:repeat(4,1fr)}}
     @media(orientation:landscape){#zv{display:grid;grid-template:auto 1fr/1fr 2.15fr}#zv[hidden]{display:none}.zh{grid-column:1/-1}#zr{min-height:0;align-self:start;max-height:100%}}
     @media(orientation:landscape) and (max-height:600px){#zr{padding:8px 12px}#zr .zg b{font-size:16px}.zg .b{font-size:12px!important}.zg{gap:4px 10px;margin-top:4px}#zr .tr{margin-top:6px;line-height:1.35;font-size:12px}}
+    @media(orientation:landscape){#zv.rv{grid-template:auto minmax(0,1fr) auto/minmax(0,1fr)}#zv.rv #zr{display:grid;grid-template:auto auto minmax(0,1fr)/1.1fr 1fr;column-gap:12px;align-self:stretch;overflow:hidden}.rs{grid-column:2;grid-row:1/4;min-height:0;margin:0}.rt{margin-top:8px;overflow:auto;touch-action:pan-y;align-self:start;max-height:calc(100% - 8px);box-sizing:border-box}}
+    @media(orientation:landscape) and (max-height:600px){.rl{padding:1px 8px;line-height:1.15;font-size:13px}.rl b{font-size:16px}.rl em{font-size:11px}.rt{padding:4px 8px 5px}}
   </style></head><body><div id="pg">
   ${d.stale ? `<p class="stale">⚠️ ${esc(staleLabel(d))} – dernières données en cache.</p>` : ""}
-  <h2>METAR les plus proches</h2>${(metarCards + tafCards).includes('class="zoom"') ? `<p class="hint">Touche un graphique pour l'agrandir.</p>` : ""}<div class="cards">${metarCards}</div>
+  <h2>METAR les plus proches</h2>${(metarCards + tafCards).includes('class="zoom"') ? `<p class="hint">Touche un graphique ou le schéma des pistes pour l'agrandir.</p>` : ""}<div class="cards">${metarCards}</div>
   <h2>TAF les plus proches</h2>
   <div class="legend">${legend}<span>· liseré du haut = TEMPO / PROB</span><span>· teinte foncée = nuit</span></div>
   <div class="cards">${tafCards}</div>
@@ -1470,7 +1638,7 @@ function buildHTML(d) {
     // Graphique agrandi : ouverture au toucher, lecture au doigt, retour à la page là où on l'a laissée
     (function () {
       var $ = function (id) { return document.getElementById(id) }
-      var box = null, data = null, svg = null, plot = null, cur = null, sel = 0, scroll = 0
+      var box = null, data = null, svg = null, plot = null, cur = null, knob = null, html = "", sel = 0, scroll = 0
       var two = function (n) { return String(n).padStart(2, "0") }
       function scale() {
         var r = svg.getBoundingClientRect(), v = svg.viewBox.baseVal, k = Math.min(r.width / v.width, r.height / v.height)
@@ -1488,16 +1656,28 @@ function buildHTML(d) {
         sel = o.t
         var x = plot[2] + (o.t - plot[0]) / (plot[1] - plot[0]) * (plot[3] - plot[2])
         cur.setAttribute("x1", x); cur.setAttribute("x2", x)
+        if (knob) knob.setAttribute("cx", x)
         var min = Math.round(Math.abs(o.t - now) / 60), ago = min < 60 ? min + " min" : Math.floor(min / 60) + " h " + two(min % 60)
-        var name = data.kind === "taf" ? "Prévision à " : o.t > data.now ? "Tendance à " : "Relevé de "
+        var name = o.n ? o.n : data.kind === "taf" ? "Prévision à " : o.t > data.now ? "Tendance à " : "Relevé de "
         $("zt").innerHTML = name + two(d.getUTCHours()) + two(d.getUTCMinutes()) + "Z <span>(" + two(d.getHours()) + ":" + two(d.getMinutes()) + " loc.) · " + (o.t > now ? "dans " : "il y a ") + ago + "</span>"
         while (best > 0 && data.s[best].h === undefined) best--
-        $("zd").innerHTML = data.s[best].h
+        if (html === data.s[best].h) return
+        var rows = $("zd").querySelector(".rt"), top = rows ? rows.scrollTop : 0
+        $("zd").innerHTML = html = data.s[best].h
+        if (rows) $("zd").querySelector(".rt").scrollTop = top // tableau défilé (écran couché) : il reste en place
       }
+      function rwy() { return data.kind === "rwy" }
       // Hauteur fixe, celle du texte le plus long : le graphique ne bouge pas sous le doigt
       function fixHeight(portrait) {
         var z = $("zr"), max = 0
-        z.style.height = "auto"
+        z.style.height = rwy() ? "" : "auto"
+        html = ""
+        if (rwy()) { // seule la carte du vent change de hauteur : on réserve la plus grande
+          z.style.removeProperty("--rc")
+          data.s.forEach(function (o) { if (o.h) { $("zd").innerHTML = o.h; max = Math.max(max, $("zd").firstElementChild.offsetHeight) } })
+          z.style.setProperty("--rc", max + "px")
+          return
+        }
         if (!portrait) return
         data.s.forEach(function (o) { if (o.h) { $("zd").innerHTML = o.h; max = Math.max(max, z.offsetHeight) } })
         z.style.height = Math.min(max, innerHeight * 0.42) + "px"
@@ -1513,6 +1693,12 @@ function buildHTML(d) {
         cur = document.createElementNS("http://www.w3.org/2000/svg", "line")
         cur.setAttribute("class", "cur"); cur.setAttribute("y1", plot[4]); cur.setAttribute("y2", plot[5])
         svg.appendChild(cur)
+        knob = null
+        if (rwy()) {
+          knob = document.createElementNS("http://www.w3.org/2000/svg", "circle")
+          knob.setAttribute("class", "knob"); knob.setAttribute("r", 7); knob.setAttribute("cy", plot[5])
+          svg.appendChild(knob)
+        }
         var k = scale().k, f = innerWidth < 760 ? 1 : 1.1 / k
         svg.querySelectorAll("text").forEach(function (t) { t.style.fontSize = Math.min(13 / k, 9.2) + "px" })
         svg.querySelectorAll('polyline,line').forEach(function (l) { if (l.getAttribute("stroke-width") === "2") l.setAttribute("stroke-width", 2 * f) })
@@ -1525,6 +1711,7 @@ function buildHTML(d) {
         var past = data.s.filter(function (o) { return o.t <= data.now })
         sel = data.kind === "taf" || !past.length ? Date.now() / 1000 : past[past.length - 1].t
         $("zn").textContent = data.title
+        $("zv").classList.toggle("rv", rwy())
         scroll = scrollY
         $("zv").hidden = false
         document.body.style.overflow = "hidden"
