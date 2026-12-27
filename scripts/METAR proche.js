@@ -110,7 +110,7 @@ async function nearest(kind, loc, n) {
 // Coordonnées et pistes (caps vrais), refait par GitHub le 1er et le 16 du mois.
 // Copie gardée sur l'appareil pour le hors ligne, retéléchargée quand elle a plus de 7 jours.
 const TERRAINS_URL = "https://raw.githubusercontent.com/Nehiios/widgets-metar/main/terrains.json"
-const TERRAINS_V = 2 // 2 : avec la position des pistes ; une copie plus ancienne est retéléchargée
+const TERRAINS_V = 3 // 3 : avec la longueur et le revêtement des pistes ; une copie plus ancienne est retéléchargée
 let terrainsPromise = null
 const getTerrains = () => terrainsPromise || (terrainsPromise = loadTerrains())
 async function loadTerrains() {
@@ -151,7 +151,7 @@ function parseRunwayIds(list) {
 async function getRunways(icao) {
   if (RUNWAYS_MANUAL[icao]) return parseRunwayIds(RUNWAYS_MANUAL[icao].split(",").map(s => s.trim()))
   const terrain = (await getTerrains())[icao]
-  if (terrain && terrain.pistes.length) return terrain.pistes.map(([name, hdg, x, y]) => ({ name, hdg, x, y }))
+  if (terrain && terrain.pistes.length) return terrain.pistes.map(([name, hdg, x, y, len, srf]) => ({ name, hdg, x, y, len, srf }))
 
   const path = P("runways_cache_v2.json")
   let cache = {}
