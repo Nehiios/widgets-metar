@@ -81,11 +81,24 @@ def positions(piste, lat0, lon0):
     return bouts
 
 
+def revetement(piste):
+    """« revêtue », « non revêtue », « herbe », ou None si la base ne le dit pas (saisie libre, très variée)."""
+    texte = piste["surface"].strip().upper()
+    if re.match(r"UN-?PAVED|SAND|GRAVEL|GRE|DIRT|EARTH", texte):
+        return "non revêtue"
+    if re.match(r"GR[AS]?S|TURF|HERBE|G$", texte):
+        return "herbe"
+    if re.match(r"ASP|CON|BIT|MAC|PEM|PAVED|HARD|TARMAC", texte):
+        return "revêtue"
+    return None
+
+
 def extremites(piste, lat0, lon0):
-    """[[nom, cap vrai, est, nord], ...], les deux extrémités d'une piste à la suite.
+    """[[nom, cap vrai, est, nord, longueur, revêtement], ...], les deux extrémités d'une piste à la suite.
 
     Le cap vient de la base, sinon des seuils, sinon du numéro de piste.
-    La position (mètres depuis le terrain) manque quand la base ne la donne pas.
+    Position en mètres depuis le terrain, longueur en mètres. Ce que la base ne donne pas vaut None ;
+    les None de la fin sont retirés.
     """
     calcul = cap_par_seuils(piste)
     resultat = []
@@ -103,9 +116,13 @@ def extremites(piste, lat0, lon0):
         )
         resultat.append([nom, round(cap) % 360 or 360])
     bouts = positions(piste, lat0, lon0)
-    if bouts and len(resultat) == 2:
-        for extremite, bout in zip(resultat, bouts):
-            extremite.extend(bout)
+    longueur = nombre(piste["length_ft"])
+    for i, extremite in enumerate(resultat):
+        extremite.extend(bouts[i] if bouts and len(resultat) == 2 else (None, None))
+        # Moins de 200 m : erreur de saisie
+        extremite.extend((round(longueur * 0.3048) if longueur and longueur > 656 else None, revetement(piste)))
+        while extremite[-1] is None:
+            extremite.pop()
     return resultat
 
 
