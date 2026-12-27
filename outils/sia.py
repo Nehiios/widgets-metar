@@ -29,7 +29,7 @@ PISTE = r"(?:0[1-9]|[12]\d|3[0-6])[LRC]?"
 
 def telecharger(url):
     """Contenu de l'adresse, None si la page n'existe pas (404)."""
-    for essai in range(3):
+    for attente in (5, 20, 60, None):
         try:
             requete = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (terrains.json)"})
             with urllib.request.urlopen(requete, timeout=60) as rep:
@@ -37,12 +37,12 @@ def telecharger(url):
         except urllib.error.HTTPError as erreur:
             if erreur.code == 404:
                 return None
-            if essai == 2:
+            if attente is None:
                 raise
         except OSError:
-            if essai == 2:
+            if attente is None:
                 raise
-        time.sleep(5)
+        time.sleep(attente)
 
 
 def edition(aujourdhui):

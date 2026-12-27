@@ -33,14 +33,16 @@ MIN_AVEC_PISTES = 370
 
 
 def telecharger(nom):
-    for essai in range(3):
+    # Un serveur saturé (erreur 503) peut le rester quelques minutes : environ 7 minutes d'essais en tout
+    for attente in (10, 30, 60, 120, 180, None):
         try:
             with urllib.request.urlopen(SOURCE + nom, timeout=60) as rep:
                 return list(csv.DictReader(io.StringIO(rep.read().decode("utf-8"))))
-        except OSError:
-            if essai == 2:
+        except OSError as erreur:
+            if attente is None:
                 raise
-            time.sleep(10)
+            print(f"{nom} : {erreur}. Nouvel essai dans {attente} s.", flush=True)
+            time.sleep(attente)
 
 
 def nombre(texte):
