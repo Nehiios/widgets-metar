@@ -155,7 +155,7 @@ function parseRunwayIds(list) {
 async function getRunways(icao) {
   if (RUNWAYS_MANUAL[icao]) return parseRunwayIds(RUNWAYS_MANUAL[icao].split(",").map(s => s.trim()))
   const terrain = (await getTerrains())[icao]
-  if (terrain && terrain.pistes.length) return terrain.pistes.map(([name, hdg, x, y, len, srf]) => ({ name, hdg, x, y, len, srf }))
+  if (terrain && terrain.pistes.length) return terrain.pistes.map(([name, hdg, x, y, len, srf, dthr, lda]) => ({ name, hdg, x, y, len, srf, dthr, lda }))
 
   const path = P("runways_cache_v2.json")
   let cache = {}
@@ -1375,15 +1375,22 @@ function rwyPlan(m, best, big) {
   const xs = pos.map(e => e.x), ys = pos.map(e => e.y)
   const cx = (Math.min(...xs) + Math.max(...xs)) / 2, cy = (Math.min(...ys) + Math.max(...ys)) / 2
   const k = S.r / Math.max(...pos.map(e => Math.hypot(e.x - cx, e.y - cy)))
-  const pts = pos.map(e => ({ name: e.name, x: (e.x - cx) * k, y: (cy - e.y) * k }))
+  const pts = pos.map(e => ({ name: e.name, x: (e.x - cx) * k, y: (cy - e.y) * k, off: e.dthr && e.len ? e.dthr / e.len : 0 }))
   const pairs = []
   for (let i = 0; i < pts.length; i += 2) pairs.push([pts[i], pts[i + 1]])
   const isBest = p => !!best && p.some(e => e.name === best)
   pairs.sort((p, q) => isBest(p) - isBest(q))                // la piste retenue passe au-dessus
   const seg = ([a, b], w, c, extra = "") => `<line x1="${a.x.toFixed(1)}" y1="${a.y.toFixed(1)}" x2="${b.x.toFixed(1)}" y2="${b.y.toFixed(1)}" stroke="${c}" stroke-width="${w}"${extra}/>`
-  const strips = pairs.map(p => isBest(p)
+  // Seuil décalé (schéma agrandi) : barre blanche en travers de la piste, à sa place
+  const bar = (e, o, w) => {
+    if (!big || !(e.off > 0 && e.off < 0.9)) return ""
+    const d = Math.hypot(o.x - e.x, o.y - e.y) || 1, ux = (o.x - e.x) / d, uy = (o.y - e.y) / d, x = e.x + ux * d * e.off, y = e.y + uy * d * e.off
+    return `<line x1="${(x - uy * w).toFixed(1)}" y1="${(y + ux * w).toFixed(1)}" x2="${(x + uy * w).toFixed(1)}" y2="${(y - ux * w).toFixed(1)}" stroke="#fff" stroke-width=".9"/>`
+  }
+  const bars = p => { const w = isBest(p) ? S.w[1] / 2 : S.w[4] / 2; return bar(p[0], p[1], w) + bar(p[1], p[0], w) }
+  const strips = pairs.map(p => (isBest(p)
     ? seg(p, S.w[0], "var(--card)") + seg(p, S.w[1], "var(--rwy)") + seg(p, S.w[2], "#fff", ' stroke-dasharray="3 2.5"')
-    : seg(p, S.w[3], "var(--card)") + seg(p, S.w[4], best ? "var(--rwy2)" : "var(--rwy)")).join("")
+    : seg(p, S.w[3], "var(--card)") + seg(p, S.w[4], best ? "var(--rwy2)" : "var(--rwy)")) + bars(p)).join("")
 
   // Numéros au bout des pistes, ou à côté du bout si la place est prise (autre piste, numéro, flèche).
   // Sans place libre, celui d'une piste non retenue est omis.
@@ -1633,9 +1640,11 @@ function rwyTable(m, rows, w, top, room) {
     const a = cells(w, w.wspd, e.hdg, " kt"), b = top ? cells(top, windForce(top), e.hdg, "") : ["", ""]
     const em = t => room ? `<em>${t || "&nbsp;"}</em>` : ""
     const info = [e.len ? e.len + " m" : "", e.srf || ""].filter(Boolean).join(" · ")
-    return `<div class="rl${e.name === best ? " on" : ""}"><div><b>${esc(e.name)}</b><small>${esc(info)}</small></div><div><span>${a[0]}</span>${em(b[0])}</div><div><span>${a[1]}</span>${em(b[1])}</div></div>`
+    // Longueur utilisable à l'atterrissage publiée (LDA), seulement si elle diffère ; à défaut, le seuil décalé
+    const land = e.lda && e.lda !== e.len ? `LDA ${e.lda} m` : e.dthr && !e.lda ? `seuil décalé ${e.dthr} m` : ""
+    return `<div class="rl${e.name === best ? " on" : ""}"><div><b>${esc(e.name)}</b><small>${esc(info)}${land ? `${info ? "<br>" : ""}<b>${land}</b>` : ""}</small></div><div><span>${a[0]}</span>${em(b[0])}</div><div><span>${a[1]}</span>${em(b[1])}</div></div>`
   }
-  return `<div class="rt"><div class="rl th"><div>Piste</div><div>Dans l'axe</div><div>Travers</div></div>${rows.map(line).join("")}${room ? `<p>${top ? `En orange : ${esc(top.name)}` : "&nbsp;"}</p>` : ""}</div>`
+  return `<div class="rt"><div class="rl th"><div>Piste</div><div>Dans l'axe</div><div>Travers</div></div>${rows.map(line).join("")}${m._rwys.some(e => e.lda && e.lda !== e.len) ? `<p class="ld">LDA : longueur utilisable à l'atterrissage</p>` : ""}${room ? `<p>${top ? `En orange : ${esc(top.name)}` : "&nbsp;"}</p>` : ""}</div>`
 }
 
 // Curseur d'heure : vent relevé en trait plein, prévu en pointillés, hachures = jusqu'au plus fort des TEMPO, PROB ou rafales prévues
@@ -1810,11 +1819,12 @@ function buildHTML(d) {
     .rs{--card:var(--bg);flex:1 1 0;min-height:230px;margin:8px 0;display:flex}.rs svg{width:100%;height:100%}
     .rt{background:var(--card);border-radius:14px;padding:6px 8px 8px;font-variant-numeric:tabular-nums}
     .rl{display:grid;grid-template-columns:1.2fr 1fr 1fr;gap:8px;align-items:center;padding:3px 8px;border-radius:8px;font-size:14px;line-height:1.25}
-    .rl>:first-child{display:flex;align-items:center}.rl b{flex:none;width:44px;font-size:18px}.rl small{font-size:11px;line-height:1.15;color:var(--sub)}
+    .rl>:first-child{display:flex;align-items:center}.rl b{flex:none;width:44px;font-size:18px}.rl small{font-size:11px;line-height:1.2;color:var(--sub)}.rl small b{display:inline;font-size:11px;font-weight:600;color:var(--fg)}
     .rl span{display:block;font-weight:600}.rl em{display:block;font-style:normal;font-size:12px;color:var(--wind)}
     .rl.on{background:color-mix(in srgb,var(--act) 17%,transparent);box-shadow:inset 3px 0 var(--act)}
     .rl.th{font-size:12px;color:var(--sub)}
     #zr .rt p{margin:4px 8px 0;font-size:11px;color:var(--wind)}
+    #zr .rt p.ld{color:var(--sub)}
     #zc .knob{fill:var(--act);stroke:#fff;stroke-width:2}
     :root{--act:#0066d6;--gl1:rgba(255,255,255,.8);--gl2:#fff;--gl3:rgba(0,0,0,.07);--gl4:rgba(0,0,0,.1);--gl5:rgba(0,102,214,.28);--gl6:#111}
     @media(prefers-color-scheme:dark){:root{--act:#4da3ff;--gl1:rgba(250,253,255,.137);--gl2:rgba(255,255,255,.34);--gl3:rgba(0,0,0,.55);--gl4:transparent;--gl5:rgba(255,255,255,.55);--gl6:#fff}}
@@ -1822,7 +1832,7 @@ function buildHTML(d) {
     @media(orientation:landscape){#zv{display:grid;grid-template:auto 1fr/1fr 2.15fr}#zv[hidden]{display:none}.zh{grid-column:1/-1}#zr{min-height:0;align-self:start;max-height:100%}}
     @media(orientation:landscape) and (max-height:600px){#zr{padding:8px 12px}#zr .zg b{font-size:16px}.zg .b{font-size:12px!important}.zg{gap:4px 10px;margin-top:4px}#zr .tr{margin-top:6px;line-height:1.35;font-size:12px}}
     @media(orientation:landscape){#zv.rv{grid-template:auto minmax(0,1fr) auto/minmax(0,1fr)}#zv.rv #zr{display:grid;grid-template:auto auto minmax(0,1fr)/1.1fr 1fr;column-gap:12px;align-self:stretch;overflow:hidden}.rs{grid-column:2;grid-row:1/4;min-height:0;margin:0}.rt{margin-top:8px;overflow:auto;touch-action:pan-y;align-self:start;max-height:calc(100% - 8px);box-sizing:border-box}}
-    @media(orientation:landscape) and (max-height:600px){.rl{padding:1px 8px;line-height:1.15;font-size:13px}.rl b{font-size:16px}.rl em{font-size:11px}.rt{padding:4px 8px 5px}}
+    @media(orientation:landscape) and (max-height:600px){.rl{padding:1px 8px;line-height:1.15;font-size:13px}.rl b{font-size:16px}.rl small{line-height:1.1}.rl em{font-size:11px}.rt{padding:4px 8px 5px}}
   </style></head><body><div id="pg">
   ${(d.notes || []).map(n => `<p class="stale">${esc(n)}</p>`).join("")}
   <h2>${esc(d.h1)}</h2>${(metarCards + tafCards).includes('class="zoom"') ? `<p class="hint">Touche un graphique ou le schéma des pistes pour l'agrandir.</p>` : ""}<div class="cards">${metarCards}</div>
