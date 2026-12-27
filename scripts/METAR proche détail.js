@@ -1558,18 +1558,19 @@ function buildHTML(d) {
     #zv[hidden]{display:none}
     /* Cadre de la page. Pendant l'animation, il la coupe au bord gauche de l'écran agrandi : derrière les boutons de Scriptable,
        iOS n'affiche pas l'écran agrandi (élément fixe) mais laisse passer la page, qui se voyait donc au-dessus de lui */
-    #pw{display:flow-root;margin:0 -14px;padding:0 14px}
-    #pw.mv{overflow:hidden}
-    /* Pendant l'animation : ombre au bord */
+    #pw{display:flow-root;position:relative;margin:-16px -14px -40px;padding:16px 14px 40px}
+    #pw.mv{overflow:hidden;min-height:calc(100vh + 160px);padding-bottom:140px}
+    /* Ombre de l'écran agrandi : dessinée au bord du cadre et non sur l'écran agrandi, pour monter elle aussi derrière les boutons */
+    #pw.mv::after{content:"";position:absolute;right:0;top:0;bottom:0;width:34px;pointer-events:none;
+      background:linear-gradient(to left,rgba(0,0,0,.149),rgba(0,0,0,.116) 15%,rgba(0,0,0,.083) 29%,rgba(0,0,0,.053) 44%,rgba(0,0,0,.031) 59%,rgba(0,0,0,.012) 79%,transparent)}
     #zv.an{pointer-events:none}
-    #zv.mv{box-shadow:-6px 0 26px rgba(0,0,0,.22)}
     .zh{position:relative;display:flex;align-items:center;justify-content:center;min-height:44px}
     .zh b{font-size:17px}
-    /* Bouton rond en verre, réglé sur le ✕ de Scriptable (mesuré en mode sombre) : même place, fond uni, reflet en haut et en bas,
+    /* Bouton rond en verre, réglé sur le ✕ de Scriptable (mesuré en mode sombre et en mode clair) : même place, fond uni, reflet en haut et en bas,
        fin bord foncé sur les côtés. Scriptable place le ✕ à 20 points du bord sur iPhone, 10 sur iPad. */
     #zb{position:absolute;left:8px;top:0;width:44px;height:44px;padding:0;display:grid;place-items:center;border:0;border-radius:50%;color:var(--fg);touch-action:pan-y;-webkit-tap-highlight-color:transparent;
       background:var(--gl1);-webkit-backdrop-filter:blur(18px) saturate(1.8);backdrop-filter:blur(18px) saturate(1.8);
-      box-shadow:inset 0 1.2px 1.2px -.4px var(--gl2),inset 0 -1.2px 1.2px -.4px var(--gl2),-.5px 0 0 var(--gl3),.5px 0 0 var(--gl3),0 3px 12px var(--gl4);transition:transform .45s cubic-bezier(.3,1.9,.45,1)}
+      box-shadow:inset 0 1.2px 1.2px -.4px var(--gl2),inset 0 -1.2px 1.2px -.4px var(--gl2),-.5px 0 0 var(--gl3),.5px 0 0 var(--gl3),0 0 0 .5px var(--gl7),0 3px 12px var(--gl4);transition:transform .45s cubic-bezier(.3,1.9,.45,1)}
     #zb svg{margin-left:-1px}
     @media(min-width:700px) and (min-height:700px){#zb{left:-2px}}
     /* Sous le doigt : le bouton grossit et s'éclaire ; au relâchement, il reprend sa forme avec un léger rebond */
@@ -1605,8 +1606,8 @@ function buildHTML(d) {
     #zr .rt p{margin:4px 8px 0;font-size:11px;color:var(--wind)}
     #zr .rt p.ld{color:var(--sub)}
     #zc .knob{fill:var(--act);stroke:#fff;stroke-width:2}
-    :root{--act:#0066d6;--gl1:rgba(255,255,255,.8);--gl2:#fff;--gl3:rgba(0,0,0,.07);--gl4:rgba(0,0,0,.1);--gl5:rgba(0,102,214,.28);--gl6:#111}
-    @media(prefers-color-scheme:dark){:root{--act:#4da3ff;--gl1:rgba(250,253,255,.137);--gl2:rgba(255,255,255,.34);--gl3:rgba(0,0,0,.55);--gl4:transparent;--gl5:rgba(255,255,255,.55);--gl6:#fff}}
+    :root{--act:#0066d6;--gl1:rgba(255,255,255,.35);--gl2:#fff;--gl3:rgba(0,0,0,.12);--gl4:rgba(0,0,0,.025);--gl7:rgba(0,0,0,.11);--gl5:rgba(0,102,214,.28);--gl6:#111}
+    @media(prefers-color-scheme:dark){:root{--act:#4da3ff;--gl1:rgba(250,253,255,.137);--gl2:rgba(255,255,255,.34);--gl3:rgba(0,0,0,.55);--gl4:transparent;--gl7:transparent;--gl5:rgba(255,255,255,.55);--gl6:#fff}}
     @media(min-width:700px) and (orientation:portrait){.zg{grid-template-columns:repeat(4,1fr)}}
     @media(orientation:landscape){#zv{display:grid;grid-template:auto 1fr/1fr 2.15fr}#zv[hidden]{display:none}.zh{grid-column:1/-1}#zr{min-height:0;align-self:start;max-height:100%}}
     @media(orientation:landscape) and (max-height:600px){#zr{padding:8px 12px}#zr .zg b{font-size:16px}.zg .b{font-size:12px!important}.zg{gap:4px 10px;margin-top:4px}#zr .tr{margin-top:6px;line-height:1.35;font-size:12px}}
@@ -1739,7 +1740,8 @@ function buildHTML(d) {
         sel = data.kind === "taf" || !past.length ? Date.now() / 1000 : past[past.length - 1].t
         $("zn").textContent = data.title
         $("zv").classList.toggle("rv", rwy())
-        scroll = scrollY
+        scroll = Math.max(0, scrollY)
+        headroom(true)
         $("zv").hidden = false
         document.body.style.overflow = "hidden"
         lock()
@@ -1747,15 +1749,23 @@ function buildHTML(d) {
         slide(1, 0, opened)
       }
       // La page est masquée une fois l'écran agrandi en place, sinon elle resterait visible en haut, derrière la barre d'état et les boutons de Scriptable
-      function opened() { $("pg").hidden = true; scrollTo(0, 0) }
+      function opened() { $("pg").hidden = true; headroom(false); scrollTo(0, 0) }
+      // Rien ne se dessine au-dessus du début de la page : pour que l'ombre monte jusqu'en haut de l'écran même sans défilement,
+      // la page est allongée en haut le temps du mouvement, et défilée d'autant. Rien ne bouge à l'écran.
+      function headroom(on) {
+        var room = on ? Math.max(0, 140 - scroll) : 0
+        $("pw").style.paddingTop = room ? 16 + room + "px" : ""
+        scrollTo(0, scroll + room)
+      }
       function closed() {
+        headroom(false)
         $("zv").hidden = true; $("zc").innerHTML = ""
         document.body.style.overflow = ""
       }
       function reveal() {
         $("pg").hidden = false
         fitCharts() // l'écran a pu tourner entre-temps
-        scrollTo(0, scroll)
+        headroom(true)
       }
       function close() {
         settle()
