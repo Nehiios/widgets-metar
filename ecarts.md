@@ -782,6 +782,7 @@ Une valeur que le SIA publie mais qui se contredit elle-même est laissée vide.
 - 25R : cap vrai 255° au SIA, 250° dans OurAirports
 - 07R : cap vrai 75° au SIA, 70° dans OurAirports
 - 25L : cap vrai 255° au SIA, 250° dans OurAirports
+- 17R : LDA absente ou illisible (carte VAC)
 
 **LFQP** · Phalsbourg-Bourscheid Air Base
 - 05/23 : piste absente d'OurAirports : ajoutée
