@@ -2,9 +2,10 @@
 """Fabrique terrains.json : coordonnées et pistes des terrains français (codes LFxx).
 
 Sources :
-- SIA (AIP France, Licence Ouverte) pour les pistes, seuils décalés compris : voir sia.py ;
-- OurAirports (domaine public, https://ourairports.com/data/) pour les noms, les coordonnées des terrains,
-  et les pistes des terrains que le SIA ne publie pas.
+- SIA (AIP France, Licence Ouverte), qui fait foi : coordonnées des terrains et pistes, seuils décalés compris
+  (voir sia.py) ;
+- OurAirports (domaine public, https://ourairports.com/data/) pour les noms, ce que le SIA ne donne pas,
+  et les terrains qu'il ne publie pas.
 Les écarts entre les deux sont écrits dans ecarts.md, jamais corrigés en silence.
 
 Lancé par GitHub le 1er et le 16 du mois (.github/workflows/terrains.yml).
@@ -170,12 +171,12 @@ def valeur(extremite, indice):
     return extremite[indice] if len(extremite) > indice else None
 
 
-def pistes_sia(terrain, publiees, ecarts):
+def pistes_sia(terrain, publiees, ecarts, decalage):
     """Pistes du terrain d'après le SIA, dans l'ordre des paires. Complète « ecarts » par les différences avec la base.
 
     [[nom, cap vrai, est, nord, longueur, revêtement, seuil décalé, LDA], ...]
     Seuil décalé en mètres depuis l'extrémité (0 : aucun). LDA : longueur utilisable à l'atterrissage, en mètres
-    (0 : pas d'atterrissage dans ce sens). Ce qui est inconnu vaut None ; les None de la fin sont retirés.
+    (0 : pas d'atterrissage dans ce sens). « decalage » : position d'OurAirports par rapport à celle du SIA. Ce qui est inconnu vaut None ; les None de la fin sont retirés.
     """
     base = {e[0]: e for e in terrain["pistes"]}
     resultat = []
@@ -214,7 +215,7 @@ def pistes_sia(terrain, publiees, ecarts):
                 ecarts.append((nom, f"cap vrai {cap}° au SIA, {connue[1]}° dans OurAirports"))
             est, nord = points[i] if points else (None, None)
             if points and valeur(connue, 3) is not None:
-                distance = math.dist(points[i], connue[2:4])
+                distance = math.dist(points[i], [a + b for a, b in zip(connue[2:4], decalage)])
                 if distance > 100:
                     ecarts.append((nom, f"extrémité à {round(distance)} m de celle d'OurAirports"))
             extremite = [nom, cap, est, nord, longueur or ancienne, sol or ancien, bout["decale"], bout["lda"]]
@@ -232,11 +233,13 @@ def completer(terrains, publies, remarques):
     for code, terrain in terrains.items():
         trouves = []
         if code in publies and publies[code]["pistes"]:
-            arp = publies[code]["arp"]
-            distance = math.hypot(*sia.metres((terrain["lat"], terrain["lon"]), arp)) if arp else 0
-            if distance > 1000:
-                trouves.append(("", f"terrain à {round(distance)} m de la position du SIA"))
-            terrain["pistes"] = pistes_sia(terrain, publies[code]["pistes"], trouves)
+            arp, decalage = publies[code]["arp"], (0, 0)
+            if arp:
+                decalage = sia.metres(arp, (terrain["lat"], terrain["lon"]))
+                if math.hypot(*decalage) > 1000:
+                    trouves.append(("", f"position du SIA à {round(math.hypot(*decalage))} m de celle d'OurAirports"))
+                terrain["lat"], terrain["lon"] = (round(x, 5) for x in arp)
+            terrain["pistes"] = pistes_sia(terrain, publies[code]["pistes"], trouves, decalage)
         else:
             trouves.append(("", "terrain sans piste publiée par le SIA : données d'OurAirports conservées"))
         if trouves:
@@ -254,7 +257,7 @@ def rapport(terrains, ecarts, edition):
     lignes = [
         "# Écarts entre le SIA et OurAirports",
         "",
-        f"Pistes : SIA, AIP France, édition du {edition:%d/%m/%Y}. Page refaite avec `terrains.json`, ne pas la modifier.",
+        f"Pistes et positions : SIA, AIP France, édition du {edition:%d/%m/%Y}. Page refaite avec `terrains.json`, ne pas la modifier.",
         "",
         "Quand les deux sources diffèrent, c'est la valeur du SIA qui est utilisée.",
         "Une valeur que le SIA publie mais qui se contredit elle-même est laissée vide.",
@@ -282,7 +285,7 @@ def main():
     )
     texte = (
         f'{{\n"maj": "{aujourdhui}",\n"sia": "{edition}",\n'
-        f'"source": "Pistes : SIA, AIP France (Licence Ouverte). Noms et positions : OurAirports (domaine public)",\n'
+        f'"source": "Pistes et positions : SIA, AIP France (Licence Ouverte). Noms : OurAirports (domaine public)",\n'
         f'"terrains": {{\n{lignes}\n}}\n}}\n'
     )
     json.loads(texte)

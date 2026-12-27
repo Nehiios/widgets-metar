@@ -15,7 +15,7 @@ Dans Scriptable, lancer « METAR mise à jour », puis toucher « Mettre à jour
 
 ## Source des terrains
 
-- **Pistes** : [SIA](https://www.sia.aviation-civile.gouv.fr/), AIP France et cartes VAC, sous [Licence Ouverte](https://www.sia.aviation-civile.gouv.fr/produits-numeriques-en-libre-disposition.html). La date de l'édition utilisée est dans `terrains.json` (`sia`) et en tête de `ecarts.md`. Le SIA ne cautionne pas ces widgets.
-- **Noms et positions des terrains**, et pistes des quelques terrains absents du SIA : [OurAirports](https://ourairports.com/data/), domaine public, exactitude non garantie.
+- **Pistes et positions des terrains** : [SIA](https://www.sia.aviation-civile.gouv.fr/), AIP France et cartes VAC, qui fait foi, sous [Licence Ouverte](https://www.sia.aviation-civile.gouv.fr/produits-numeriques-en-libre-disposition.html). La date de l'édition utilisée est dans `terrains.json` (`sia`) et en tête de `ecarts.md`. Le SIA ne cautionne pas ces widgets.
+- **Noms**, et données des quelques terrains absents du SIA : [OurAirports](https://ourairports.com/data/), domaine public, exactitude non garantie.
 
 Les données sont extraites automatiquement et ne tiennent pas compte des NOTAM : elles ne remplacent pas la documentation officielle.

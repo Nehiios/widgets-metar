@@ -1,6 +1,6 @@
 # Écarts entre le SIA et OurAirports
 
-Pistes : SIA, AIP France, édition du 24/12/2026. Page refaite avec `terrains.json`, ne pas la modifier.
+Pistes et positions : SIA, AIP France, édition du 24/12/2026. Page refaite avec `terrains.json`, ne pas la modifier.
 
 Quand les deux sources diffèrent, c'est la valeur du SIA qui est utilisée.
 Une valeur que le SIA publie mais qui se contredit elle-même est laissée vide.
@@ -100,7 +100,7 @@ Une valeur que le SIA publie mais qui se contredit elle-même est laissée vide.
 
 **LFCH** · Aérodrome d'Arcachon-La Teste-de-Buch
 - 07/25 : piste absente d'OurAirports : ajoutée
-- 25L : extrémité à 416 m de celle d'OurAirports
+- 25L : extrémité à 417 m de celle d'OurAirports
 - 07L : piste d'OurAirports absente du SIA : retirée
 - 25R : piste d'OurAirports absente du SIA : retirée
 
@@ -121,7 +121,7 @@ Une valeur que le SIA publie mais qui se contredit elle-même est laissée vide.
 
 **LFCQ** · Aérodrome de Graulhet-Montdragon
 - 09 : extrémité à 172 m de celle d'OurAirports
-- 27 : extrémité à 154 m de celle d'OurAirports
+- 27 : extrémité à 153 m de celle d'OurAirports
 - 09L/27R : piste absente d'OurAirports : ajoutée
 
 **LFCS** · Aérodrome de Bordeaux-Léognan-Saucats
@@ -131,7 +131,7 @@ Une valeur que le SIA publie mais qui se contredit elle-même est laissée vide.
 - 21L : LDA absente ou illisible (carte VAC)
 
 **LFCW** · Villeneuve-sur-Lot Airfield
-- 28 : extrémité à 133 m de celle d'OurAirports
+- 28 : extrémité à 132 m de celle d'OurAirports
 
 **LFCY** · Royan-Médis Airport
 - 10/28 : longueur 1208 m au SIA, 1255 m dans OurAirports
@@ -139,7 +139,7 @@ Une valeur que le SIA publie mais qui se contredit elle-même est laissée vide.
 
 **LFDA** · Aire-sur-l'Adour Airfield
 - 12 : extrémité à 226 m de celle d'OurAirports
-- 30 : extrémité à 259 m de celle d'OurAirports
+- 30 : extrémité à 258 m de celle d'OurAirports
 - 12L/30R : piste absente d'OurAirports : ajoutée
 
 **LFDE** · Aérodrome d'Égletons
@@ -151,7 +151,7 @@ Une valeur que le SIA publie mais qui se contredit elle-même est laissée vide.
 - 28 : piste d'OurAirports absente du SIA : retirée
 
 **LFDH** · Auch Gers Airfield
-- 18 : extrémité à 194 m de celle d'OurAirports
+- 18 : extrémité à 195 m de celle d'OurAirports
 - 36 : extrémité à 213 m de celle d'OurAirports
 - 18L/36R : piste absente d'OurAirports : ajoutée
 
@@ -194,8 +194,8 @@ Une valeur que le SIA publie mais qui se contredit elle-même est laissée vide.
 - 21R : piste d'OurAirports absente du SIA : retirée
 
 **LFEH** · Aubigny-sur-Nère Airfield
-- 06 : extrémité à 144 m de celle d'OurAirports
-- 24 : extrémité à 142 m de celle d'OurAirports
+- 06 : extrémité à 143 m de celle d'OurAirports
+- 24 : extrémité à 143 m de celle d'OurAirports
 
 **LFEI** · Briare Châtillon Airfield
 - 13/31 : piste absente d'OurAirports : ajoutée
@@ -301,7 +301,7 @@ Une valeur que le SIA publie mais qui se contredit elle-même est laissée vide.
 
 **LFGK** · Joigny Airfield
 - 08 : extrémité à 326 m de celle d'OurAirports
-- 26 : extrémité à 301 m de celle d'OurAirports
+- 26 : extrémité à 303 m de celle d'OurAirports
 
 **LFGR** · Doncourt-lès-Conflans Airfield
 - 08/26 : longueur 1000 m au SIA, 900 m dans OurAirports
@@ -362,7 +362,7 @@ Une valeur que le SIA publie mais qui se contredit elle-même est laissée vide.
 - 36 : cap vrai 6° au SIA, 360° dans OurAirports
 
 **LFHP** · Le Puy-Loudes Airfield
-- 33L : extrémité à 157 m de celle d'OurAirports
+- 33L : extrémité à 158 m de celle d'OurAirports
 
 **LFHR** · Brioude Beaumont Airfield
 - 15R/33L : piste absente d'OurAirports : ajoutée
@@ -380,7 +380,7 @@ Une valeur que le SIA publie mais qui se contredit elle-même est laissée vide.
 - 26R : piste d'OurAirports absente du SIA : retirée
 
 **LFIF** · Saint-Affrique-Belmont Airfield
-- 30 : extrémité à 139 m de celle d'OurAirports
+- 30 : extrémité à 138 m de celle d'OurAirports
 - 12R/30L : piste absente d'OurAirports : ajoutée
 
 **LFIG** · Cassagnes-Bégonhès Airfield
@@ -388,7 +388,7 @@ Une valeur que le SIA publie mais qui se contredit elle-même est laissée vide.
 - 27 : LDA publiée 750 m (carte VAC), moins que les 800 m après le seuil : LDA publiée retenue
 
 **LFIL** · Rion des Landes Airfield
-- terrain à 1557 m de la position du SIA
+- position du SIA à 1557 m de celle d'OurAirports
 
 **LFIP** · Altiport de Peyresourde Balestas
 - 09 : cap vrai 94° au SIA, 90° dans OurAirports
@@ -402,7 +402,7 @@ Une valeur que le SIA publie mais qui se contredit elle-même est laissée vide.
 - 30R : LDA publiée 1100 m (carte VAC), moins que les 1200 m après le seuil : LDA publiée retenue
 
 **LFJA** · Chaumont-Semoutiers Airfield
-- terrain à 1231 m de la position du SIA
+- position du SIA à 1231 m de celle d'OurAirports
 - 18/36 : piste absente d'OurAirports : ajoutée
 - 01 : piste d'OurAirports absente du SIA : retirée
 - 19 : piste d'OurAirports absente du SIA : retirée
@@ -500,7 +500,7 @@ Une valeur que le SIA publie mais qui se contredit elle-même est laissée vide.
 **LFMA** · Aix Les Milles airport
 - 14/32 : longueur 1604 m au SIA, 1504 m dans OurAirports
 - 14 : extrémité à 131 m de celle d'OurAirports
-- 32 : extrémité à 241 m de celle d'OurAirports
+- 32 : extrémité à 240 m de celle d'OurAirports
 - 14 : positions des seuils incohérentes : seuil décalé non retenu
 - 32 : positions des seuils incohérentes : seuil décalé non retenu
 
@@ -633,7 +633,7 @@ Une valeur que le SIA publie mais qui se contredit elle-même est laissée vide.
 
 **LFOC** · Châteaudun Airfield
 - 10/28 : longueur 2047 m au SIA, 2302 m dans OurAirports
-- 28 : extrémité à 180 m de celle d'OurAirports
+- 28 : extrémité à 179 m de celle d'OurAirports
 
 **LFOF** · Alençon-Valframbert Airfield
 - 07L/25R : piste absente d'OurAirports : ajoutée
@@ -729,7 +729,7 @@ Une valeur que le SIA publie mais qui se contredit elle-même est laissée vide.
 - 09R : LDA absente ou illisible (carte VAC)
 
 **LFPO** · Paris-Orly Airport
-- terrain à 1653 m de la position du SIA
+- position du SIA à 1654 m de celle d'OurAirports
 
 **LFPP** · Le Plessis-Belleville Airfield
 - 07R : LDA publiée 755 m (carte VAC), moins que les 830 m après le seuil : LDA publiée retenue
@@ -746,7 +746,7 @@ Une valeur que le SIA publie mais qui se contredit elle-même est laissée vide.
 - 17 : cap vrai 169° au SIA, 161° dans OurAirports
 - 17 : extrémité à 910 m de celle d'OurAirports
 - 35 : cap vrai 349° au SIA, 341° dans OurAirports
-- 35 : extrémité à 854 m de celle d'OurAirports
+- 35 : extrémité à 855 m de celle d'OurAirports
 
 **LFPT** · Pontoise-Cormeilles Aerodrome
 - 04 : LDA publiée 1518 m (page AD 2), moins que les 1689 m après le seuil : LDA publiée retenue
@@ -782,7 +782,6 @@ Une valeur que le SIA publie mais qui se contredit elle-même est laissée vide.
 - 25R : cap vrai 255° au SIA, 250° dans OurAirports
 - 07R : cap vrai 75° au SIA, 70° dans OurAirports
 - 25L : cap vrai 255° au SIA, 250° dans OurAirports
-- 17R : LDA absente ou illisible (carte VAC)
 
 **LFQP** · Phalsbourg-Bourscheid Air Base
 - 05/23 : piste absente d'OurAirports : ajoutée
@@ -790,7 +789,7 @@ Une valeur que le SIA publie mais qui se contredit elle-même est laissée vide.
 - 24 : piste d'OurAirports absente du SIA : retirée
 
 **LFQQ** · Lille Airport
-- terrain à 1152 m de la position du SIA
+- position du SIA à 1152 m de celle d'OurAirports
 - 08 : LDA publiée 2780 m (page AD 2), moins que les 2825 m après le seuil : LDA publiée retenue
 
 **LFQS** · Vitry-en-Artois Airfield
@@ -840,7 +839,7 @@ Une valeur que le SIA publie mais qui se contredit elle-même est laissée vide.
 - 25 : piste d'OurAirports absente du SIA : retirée
 
 **LFSB** · EuroAirport Basel–Mulhouse–Freiburg
-- terrain à 1334 m de la position du SIA
+- position du SIA à 1334 m de celle d'OurAirports
 - 07/25 : longueur 1860 m au SIA, 1715 m dans OurAirports
 - 25 : extrémité à 146 m de celle d'OurAirports
 - 07 : atterrissage non prévu dans ce sens (page AD 2)
@@ -914,7 +913,7 @@ Une valeur que le SIA publie mais qui se contredit elle-même est laissée vide.
 - 10/28 : piste absente d'OurAirports : ajoutée
 
 **LFXA** · Ambérieu Air Base (BA 278)
-- terrain à 1111 m de la position du SIA
+- position du SIA à 1111 m de celle d'OurAirports
 - 01L/19R : piste absente d'OurAirports : ajoutée
 - 01R/19L : piste absente d'OurAirports : ajoutée
 - 01 : piste d'OurAirports absente du SIA : retirée
