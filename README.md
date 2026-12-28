@@ -23,7 +23,7 @@ Le script envoie une notification ; la toucher ouvre le bulletin complet.
 - **TEMSI et WINTEM** : liens vers les cartes de Météo-France. Elles ne sont pas recopiées, leurs conditions d'utilisation ne le permettent pas.
 - **Meilleur créneau** : calculé avec le TAF et les pistes, entre maintenant et la fin du jour aéronautique, en gardant le cas le plus défavorable (TEMPO et PROB compris). Il ne tient compte ni des NOTAM, ni des SIGMET, ni de limites personnelles.
 - **SIGMET** : NOAA, zones à moins de 150 km.
-- **Vent et température en altitude** : prévision de modèle, [Open-Meteo](https://open-meteo.com/) (CC BY 4.0, gratuit pour un usage personnel).
+- **Vent et température en altitude** : prévision des modèles de Météo-France (AROME et ARPEGE), fournie par [Open-Meteo](https://open-meteo.com/) (CC BY 4.0, gratuit pour un usage personnel).
 
 Ce bulletin ne remplace pas le dossier météo et NOTAM officiel avant un vol.
 

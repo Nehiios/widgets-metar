@@ -1257,12 +1257,12 @@ async function getCharts(kind) {
 }
 
 // ---------- Vent et température en altitude (Open-Meteo) ----------
-// Prévision de modèle, lue par niveau de pression puis ramenée aux altitudes voulues. Demandée pour le terrain, jamais pour ta position.
+// Modèles de Météo-France (AROME, puis ARPEGE hors de sa zone ou de sa durée), lus par niveau de pression puis ramenés aux altitudes voulues. Demandés pour le terrain, jamais pour ta position.
 const ALTS = [2000, 5000, 10000]                                      // ft au-dessus de la mer
 const LEVELS = [1000, 950, 925, 900, 850, 800, 750, 700, 650, 600]    // hPa, jusqu'à environ 14 000 ft
 async function getAloft(m) {
   const vars = LEVELS.flatMap(l => ["temperature", "wind_speed", "wind_direction", "geopotential_height"].map(v => `${v}_${l}hPa`))
-  const req = new Request(`https://api.open-meteo.com/v1/forecast?latitude=${m.lat.toFixed(2)}&longitude=${m.lon.toFixed(2)}&hourly=${vars.join(",")}&wind_speed_unit=kn&timeformat=unixtime&forecast_hours=${FRISE_H + 1}`)
+  const req = new Request(`https://api.open-meteo.com/v1/forecast?latitude=${m.lat.toFixed(2)}&longitude=${m.lon.toFixed(2)}&hourly=${vars.join(",")}&models=meteofrance_seamless&wind_speed_unit=kn&timeformat=unixtime&forecast_hours=${FRISE_H + 1}`)
   req.timeoutInterval = 15
   const h = (await req.loadJSON()).hourly // en cas de refus (trop de demandes) : { error, reason }
   if (!h || !Array.isArray(h.time)) throw new Error("Open-Meteo : réponse sans données")
@@ -1299,7 +1299,7 @@ function aloftCard(d) {
   return `<div class="card"><table class="wa"><tr><th></th>${hours.map(h => `<th>${hLoc(h.t * 1000)}</th>`).join("")}</tr>
     ${ALTS.map((a, i) => `<tr><th>${ft(a)}</th>${hours.map(h => `<td>${cell(h.alts[i])}</td>`).join("")}</tr>`).reverse().join("")}
     <tr><th>0 °C</th>${hours.map(h => `<td class="z">${zeroText(h)}</td>`).join("")}</tr></table>
-    <p class="s">Au-dessus de ${esc(m.icaoId)}, altitudes au-dessus de la mer, heures locales. Prévision de modèle : <a href="https://open-meteo.com/">Open-Meteo</a>.</p></div>`
+    <p class="s">Au-dessus de ${esc(m.icaoId)}, altitudes au-dessus de la mer, heures locales. Prévision des modèles de Météo-France, par <a href="https://open-meteo.com/">Open-Meteo</a>.</p></div>`
 }
 
 // ---------- SIGMET ----------
@@ -1806,7 +1806,7 @@ function buildHTML(d) {
   <h1>Bulletin météo</h1><p class="day">${esc(cap1(df.string(new Date(d.ts || Date.now()))))}</p>
   ${warn.map(w => `<p class="stale">${esc(cap1(w))}</p>`).join("")}
   ${main}
-  <p class="s nb" style="margin-top:24px">Aide à la préparation : ne remplace pas le dossier météo et NOTAM officiel avant un vol. Sources : NOAA (METAR, TAF, SIGMET), Open-Meteo, CC BY 4.0 (altitude), SOFIA-Briefing, DGAC / SIA (NOTAM), Météo-France (cartes).</p>
+  <p class="s nb" style="margin-top:24px">Aide à la préparation : ne remplace pas le dossier météo et NOTAM officiel avant un vol. Sources : NOAA (METAR, TAF, SIGMET), Météo-France par Open-Meteo, CC BY 4.0 (altitude), SOFIA-Briefing, DGAC / SIA (NOTAM), Météo-France (cartes).</p>
   </div></div>
   <script>
     // Texte des graphiques : même taille à l'écran sur iPhone et iPad
