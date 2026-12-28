@@ -177,6 +177,50 @@ async function getRunways(icao) {
   }
 }
 
+// Historique des METAR sur HIST_H heures (vue détaillée uniquement)
+const HIST_H = 6
+async function attachHistory(metars) {
+  if (!metars.length) return
+  const conv = data => data.filter(x => x.obsTime).sort((a, b) => a.obsTime - b.obsTime)
+    .map(x => {
+      const cavok = (x.rawOb || "").includes("CAVOK")
+      const v = visSM(x)
+      const vis = cavok || String(x.visib).includes("+") ? 10 : v === null ? null : Math.min(10, v * 1.609)
+      const c = ceilingFt(x)
+      return { t: x.obsTime, vis, ceil: c === null ? 5000 : Math.min(5000, c), noCeil: c === null || c > 5000, unk: noCloudData(x), wdir: x.wdir, wspd: x.wspd, wgst: x.wgst, sec: windSector(x),
+        visTxt: visText(x), ceilTxt: c !== null ? c + " ft" : noCloudData(x) ? "Non mesuré" : "Aucun", cat: flightCat(x) }
+    })
+  await Promise.all(metars.map(async m => {
+    m._hist = []
+    const urls = [
+      `https://aviationweather.gov/api/data/metar?ids=${m.icaoId}&format=json&hours=${HIST_H + 1}`,
+      // requête de secours par zone (même mécanisme que la recherche de la station)
+      `https://aviationweather.gov/api/data/metar?bbox=${[m.lat - 0.1, m.lon - 0.15, m.lat + 0.1, m.lon + 0.15].map(x => x.toFixed(3)).join(",")}&format=json&hours=${HIST_H + 1}`
+    ]
+    const byT = new Map()
+    const add = arr => arr.forEach(h => byT.set(h.t, h))
+    add(conv([m])) // le bulletin affiché fait toujours partie de l'historique
+    const complete = () => byT.size >= 3 && Math.max(...byT.keys()) >= m.obsTime && fresh()
+    // un historique est jugé complet s'il contient assez de relevés réguliers jusqu'au dernier bulletin
+    const fresh = () => {
+      const ts = [...byT.keys()].sort((a, b) => a - b)
+      return ts.length >= 3 && ts.every((t, i) => i === 0 || t - ts[i - 1] <= 3900)
+    }
+    for (const u of urls) {
+      try {
+        const data = await loadJSON(u)
+        const own = data.filter(x => x.icaoId === m.icaoId)
+        add(conv(own))
+        // Un METAR plus récent est parfois déjà dans l'historique : la carte affiche alors celui-là
+        const last = own.filter(x => x.rawOb && x.obsTime > m.obsTime).sort((a, b) => b.obsTime - a.obsTime)[0]
+        if (last) Object.assign(m, { fltCat: undefined, wgst: undefined, vertVis: undefined, clouds: [] }, last)
+      } catch (e) {}
+      if (complete()) break
+    }
+    m._hist = [...byT.values()].sort((a, b) => a.t - b.t)
+  }))
+}
+
 // ---------- Décodage METAR ----------
 function ceilingFt(x) {
   const bases = (x.clouds || []).filter(c => ["BKN", "OVC", "OVX", "VV"].includes(c.cover))
@@ -901,8 +945,32 @@ function metarCard(m, place, age, chart, rwy = rwySVG(m)) {
     ${chart}</div>`
 }
 
-// Limites du tracé, gardées sur les graphiques (même code que les autres scripts)
+// ---------- Graphiques agrandis ----------
+// Toucher un graphique l'ouvre en grand ; le doigt qui glisse dessus affiche les valeurs de l'heure visée.
+// Chaque graphique est redessiné pour l'écran tenu droit (p) et couché (l) ; la page choisit selon l'orientation.
+const ZOOMS = (() => {
+  const { width, height } = Device.screenSize(), s = Math.min(width, height), l = Math.max(width, height)
+  const size = (id, w, h) => { const W = Math.max(320, w / 1.3); return { id, W: Math.round(W), H: Math.round(h * W / w), full: (id === "p" ? s : l) - 24 } }
+  return [size("p", s - 24, Math.min(l * (s < 700 ? 0.58 : 0.72), (s - 24) * 1.4)), size("l", (l - 24) * 0.68, s - 110)]
+})()
+// Limites du tracé, lues par la page pour convertir la position du doigt en heure
 const plotData = (t0, t1, l, r, y0, y1) => `data-plot="${[t0, t1, l, r, y0, y1].map(v => Math.round(v * 10) / 10).join(",")}"`
+function zoomBox(key, draw) {
+  const svg = draw()
+  if (!svg.startsWith("<svg")) return svg
+  return `<div class="zoom" data-k="${key}" role="button" tabindex="0" aria-label="Agrandir le graphique">${svg}${ZOOMS.map(z => `<template data-o="${z.id}">${draw(z)}</template>`).join("")}</div>`
+}
+// Valeurs de la page agrandie : une liste { t, h, n } par bulletin (h absent : identique au précédent ; n : début du titre, s'il ne suit pas la règle)
+function zoomData(key, title, kind, list) {
+  let last = null
+  const s = list.map(({ t, h, n }) => { const o = h === last ? { t, n } : { t, h, n }; last = h; return o })
+  return `<script type="application/json" id="z-${key}">${JSON.stringify({ title, kind, now: Date.now() / 1000, s }).replace(/</g, "\\u003c")}</script>`
+}
+function zoomCat(x, cat, t) {
+  const night = nightRanges(x.lat, x.lon, t, t + 1).length > 0
+  return `<span class="b" style="background:${(night ? HEX_NIGHT : HEX)[cat] || HEX["?"]};color:${night ? "#fff" : "#000"}">${cat}</span>`
+}
+const zoomCells = (wind, vis, ceil, cat) => `<div class="zg">${[["Vent", esc(wind)], ["Visibilité", esc(vis)], ["Plafond", esc(ceil)], ["Catégorie", cat]].map(([l, v]) => `<div><i>${l}</i><b>${v}</b></div>`).join("")}</div>`
 
 // Prévision du TAF à l'instant tt. Même règle que la frise : un BECMG qui dégrade (ou renforce le vent)
 // compte dès son début, sinon à sa fin ; tant qu'il est en cours, il est aussi écrit en dessous.
@@ -930,6 +998,170 @@ function tafStateAt(t, fc, tt) {
 }
 // Périodes du TAF dans l'ordre. La NOAA laisse visib vide quand la période ne parle pas de visibilité : celle d'avant reste valable
 const tafPeriods = t => (t.fcsts || []).map(f => f.visib === "" ? { ...f, visib: null } : f).sort((a, b) => a.timeFrom - b.timeFrom)
+function tafAt(t, fc, tt) {
+  const now = tafStateAt(t, fc, tt)
+  if (!now) return "<p>Hors de la période de validité du TAF.</p>"
+  const { st, wind, extra } = now
+  const ceil = s => { const c = ceilingFt(s); return c === null ? "Aucun" : c + " ft" }
+  const lines = extra.map(({ f, name, to, cat }) => {
+    const own = merge({}, f)
+    const what = [windNum(f.wspd) ? windText(f) : "", own.visib !== undefined ? "visibilité " + visText(own) : "",
+      own.clouds || own.vertVis ? (ceilingFt(own) === null ? "pas de plafond" : "plafond " + ceil(own)) : "", f.wxString || ""].filter(Boolean).join(" · ")
+    return `<div class="tr"><b>${name}</b> de ${zulu(new Date(f.timeFrom * 1000))} à ${zulu(new Date(to * 1000))} ${zoomCat(t, cat, tt)}<br>${esc(what)}</div>`
+  }).join("")
+  return zoomCells(wind ? windText(wind) : "–", visText(st), ceil(st), zoomCat(t, stateCat(st), tt)) + lines
+}
+function tafCharts(t, i) {
+  const key = "t" + i, charts = zoomBox(key, z => tafCeilSVG(t, z)) + zoomBox(key, z => tafWindSVG(t, z))
+  if (!charts) return ""
+  const fc = tafPeriods(t)
+  const t0 = Math.floor(Date.now() / 3600000) * 3600, list = []
+  for (let tt = t0; tt <= t0 + CEIL_H * 3600; tt += 600) list.push({ t: tt, h: tafAt(t, fc, tt) })
+  return charts + zoomData(key, "TAF " + t.icaoId, "taf", list)
+}
+
+// ---------- Pistes agrandies ----------
+// Toucher le schéma des pistes l'ouvre en grand, avec le vent sur chaque sens de piste et un curseur d'heure :
+// relevés METAR jusqu'à maintenant, puis TAF du même terrain, sinon tendance du dernier METAR.
+const windForce = w => Math.max(w.wspd, w.wgst || 0)
+const isWind = w => !!w && windNum(w.wspd) && (w.wspd === 0 || w.wdir === "VRB" || windNum(w.wdir))
+
+// Une seule piste par orientation, croisées au centre aux bons caps : quand les positions ne sont pas toutes connues
+function crossedRunways(ends, best) {
+  const num = e => parseInt(e.name), done = new Set(), out = [], r = Math.PI / 180
+  for (const e of ends.slice().sort((a, b) => (b.name === best) - (a.name === best))) {
+    if (done.has(num(e) % 18)) continue
+    done.add(num(e) % 18)
+    const o = ends.find(o => num(o) !== num(e) && num(o) % 18 === num(e) % 18) || { name: "" }
+    const x = -Math.sin(e.hdg * r), y = -Math.cos(e.hdg * r)
+    out.push({ ...e, x, y }, { ...o, x: -x, y: -y })
+  }
+  return out
+}
+
+// Grand schéma, nord en haut. w : vent affiché ; peak : TEMPO, PROB ou BECMG le plus fort, en pointillés s'il vient d'ailleurs
+function rwyBigSVG(m, w, peak, sector) {
+  const ends = m._rwys, best = (crosswind({ _rwys: ends, ...w }) || {}).rwy, RING = 44, r = Math.PI / 180
+  const placed = ends.every(e => typeof e.x === "number")
+  const plan = rwyPlan({ _rwys: placed ? ends : crossedRunways(ends, best) }, best, true)
+  const pt = (d, q = RING) => `${(q * Math.sin(d * r)).toFixed(1)} ${(-q * Math.cos(d * r)).toFixed(1)}`
+  const gap = (a, b) => Math.abs((a - b + 540) % 360 - 180)
+  let ring = `<circle r="${RING}" fill="none" stroke="var(--line)" stroke-width=".5"/>`
+  for (let d = 0; d < 360; d += 30) ring += `<path d="M${pt(d)}L${pt(d, d % 90 ? 42.2 : 41)}" stroke="var(--sub)" stroke-width=".5"/>`
+  const from = [w, peak].filter(x => x && x.wspd && windNum(x.wdir)).map(x => x.wdir)
+  for (const [d, n] of [[0, "N"], [90, "E"], [180, "S"], [270, "O"]]) {
+    if (from.some(f => gap(f, d) < 11)) continue           // place prise par une flèche
+    ring += `<text x="${(49.5 * Math.sin(d * r)).toFixed(1)}" y="${(1.7 - 49.5 * Math.cos(d * r)).toFixed(1)}" text-anchor="middle" font-size="4.8" font-weight="600" fill="var(--sub)">${n}</text>`
+  }
+  // Comme sur le petit schéma, la flèche s'allonge et s'épaissit avec la force du vent
+  const arrow = (x, dash) => {
+    const k = Math.max(0, Math.min(1, (x.wspd - 5) / 25)), f = v => v.toFixed(1), tip = -42.5, h = 3 + 1.4 * k, end = f(tip - 6.5 - 7.5 * k)
+    const head = `M${f(-h)} ${f(tip - h)}L0 ${tip}L${f(h)} ${f(tip - h)}`, sw = f(1.7 + 1.1 * k)
+    return `<g transform="rotate(${x.wdir})" fill="none" stroke-linecap="round" stroke-linejoin="round"><path d="M0 ${end}V${tip}${head}" stroke="var(--card)" stroke-width="${f(3.2 + 1.1 * k)}"/><g stroke="var(--wind)" stroke-width="${dash ? 1.3 : sw}"><path d="M0 ${end}V${dash ? tip - 5 : tip}"${dash ? ' stroke-dasharray=".1 2.7"' : ""}/><path d="${head}"/></g></g>`
+  }
+  let wind = ""
+  if (w.wspd && w.wdir === "VRB") wind += `<circle r="${RING}" fill="none" stroke="var(--wind)" stroke-width="2" stroke-dasharray="5 4.21"/>`
+  if (sector) wind += `<path d="M${pt(sector.from)}A${RING} ${RING} 0 ${(sector.to - sector.from + 360) % 360 > 180 ? 1 : 0} 1 ${pt(sector.to)}" fill="none" stroke="var(--wind)" stroke-width="3" opacity=".45"/>`
+  if (peak && peak.wspd && windNum(peak.wdir) && !(windNum(w.wdir) && w.wspd && gap(peak.wdir, w.wdir) < 5)) wind += arrow(peak, true)
+  if (w.wspd && windNum(w.wdir)) wind += arrow(w)
+  return `<svg viewBox="-60 -56 120 112" role="img" aria-label="${best ? `Piste la plus favorable : ${best}` : "Schéma des pistes"}">${ring}${plan || ""}${wind}</svg>`
+}
+
+// Tableau : vent dans l'axe et de travers pour chaque sens de piste. top : vent le plus fort de l'heure, en orange ;
+// room : garde sa ligne même vide, pour que rien ne bouge sous le doigt
+function rwyTable(m, rows, w, top, room) {
+  const best = (crosswind({ _rwys: m._rwys, ...w }) || {}).rwy, r = Math.PI / 180
+  const cells = (x, spd, hdg, unit) => {
+    if (!isWind(x)) return ["–", "–"]
+    if (x.wspd === 0 && !x.wgst) return ["calme", "calme"]
+    if (x.wdir === "VRB" || !windNum(x.wdir)) return ["variable", `jusqu'à ${spd}${unit}`]
+    const a = (x.wdir - hdg) * r, h = Math.round(spd * Math.cos(a)), c = Math.round(spd * Math.sin(a))
+    return [`${h >= 0 ? "face" : "arrière"} ${Math.abs(h)}${unit}`, `${Math.abs(c)}${unit}${c ? c > 0 ? " droite" : " gauche" : ""}`]
+  }
+  const line = e => {
+    const a = cells(w, w.wspd, e.hdg, " kt"), b = top ? cells(top, windForce(top), e.hdg, "") : ["", ""]
+    const em = t => room ? `<em>${t || "&nbsp;"}</em>` : ""
+    const info = [e.len ? e.len + " m" : "", e.srf || ""].filter(Boolean).join(" · ")
+    // Longueur utilisable à l'atterrissage publiée (LDA), seulement si elle diffère ; à défaut, le seuil décalé. 0 : pas d'atterrissage dans ce sens
+    const land = e.lda === 0 ? "pas d'atterrissage" : e.lda && e.lda !== e.len ? `LDA ${e.lda} m` : e.dthr && !e.lda ? `seuil décalé ${e.dthr} m` : ""
+    return `<div class="rl${e.name === best ? " on" : ""}"><div><b>${esc(e.name)}</b><small>${esc(info)}${land ? `${info ? "<br>" : ""}<b>${land}</b>` : ""}</small></div><div><span>${a[0]}</span>${em(b[0])}</div><div><span>${a[1]}</span>${em(b[1])}</div></div>`
+  }
+  const lda = m._rwys.some(e => e.lda && e.lda !== e.len), sia = (m._rwys.find(e => e.sia) || {}).sia
+  const notes = [lda ? "LDA : longueur utilisable à l'atterrissage" : "", sia ? `Pistes : SIA, ${sia.split("-").reverse().join("/")}` : ""].filter(Boolean).join(" · ")
+  return `<div class="rt"><div class="rl th"><div>Piste</div><div>Dans l'axe</div><div>Travers</div></div>${rows.map(line).join("")}${notes ? `<p class="ld">${esc(notes)}</p>` : ""}${room ? `<p>${top ? `En orange : ${esc(top.name)}` : "&nbsp;"}</p>` : ""}</div>`
+}
+
+// Curseur d'heure : vent relevé en trait plein, prévu en pointillés, hachures = jusqu'au plus fort des TEMPO, PROB ou rafales prévues
+function rwyTimeSVG(list, now, id, z) {
+  const W = Math.round(Math.max(320, z.full / 1.3)), L = 20, R = 14, y0 = 6, yb = 46, t0 = list[0].t, t1 = Math.max(list[list.length - 1].t, now + 600)
+  const X = t => L + (t - t0) / (t1 - t0) * (W - L - R), max = Math.max(20, ...list.map(o => Math.max(isWind(o.w) ? o.w.wspd : 0, o.top ? windForce(o.top) : 0)))
+  const Y = v => yb - v / max * (yb - y0), f = v => v.toFixed(1), past = list.filter(o => o.t <= now), next = list.filter(o => o.t > now)
+  const path = l => l.filter(o => isWind(o.w) && !o.trend).map(o => `${f(X(o.t))},${f(Y(o.w.wspd))}`).join(" ")
+  const lastObs = past.filter(o => isWind(o.w)).pop(), low = o => o.trend ? (lastObs ? lastObs.w.wspd : 0) : o.w.wspd
+  let hatch = ""
+  next.forEach((o, i) => {
+    if (!o.top || windForce(o.top) <= low(o)) return
+    const a = X(i ? o.t : now), b = X(next[i + 1] ? next[i + 1].t : o.t)
+    hatch += `<rect x="${f(a)}" y="${f(Y(windForce(o.top)))}" width="${f(b - a)}" height="${f(Y(low(o)) - Y(windForce(o.top)))}" fill="url(#rh-${id}${z.id})"/>`
+  })
+  const gusts = past.filter(o => isWind(o.w) && o.w.wgst).map(o => `<circle cx="${f(X(o.t))}" cy="${f(Y(o.w.wgst))}" r="1.6" fill="var(--wind)"/>`).join("")
+  const step = (t1 - t0 > 10 * 3600 ? 3 : t1 - t0 > 5 * 3600 ? 2 : 1) * 3600
+  let ticks = ""
+  for (let t = Math.ceil(t0 / step) * step; t <= t1; t += step) ticks += `<text x="${f(X(t))}" y="59" text-anchor="middle" class="ax">${String(new Date(t * 1000).getUTCHours()).padStart(2, "0")}Z</text>`
+  return `<svg class="hist" viewBox="0 0 ${W} 62" ${plotData(t0, t1, L, W - R, 3, yb)} role="img" aria-label="Curseur d'heure">
+    <defs><pattern id="rh-${id}${z.id}" width="4" height="4" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line y2="4" stroke="var(--wind)" stroke-width="1.6"/></pattern></defs>
+    <rect x="${L}" y="3" width="${f(X(now) - L)}" height="${yb - 3}" fill="var(--sub)" opacity=".13"/>${hatch}
+    <line x1="${L}" x2="${W - R}" y1="${yb}" y2="${yb}" stroke="var(--line)" stroke-width="1"/>
+    <polyline points="${path(past)}" fill="none" stroke="var(--fg)" stroke-width="1.5" stroke-linejoin="round"/>
+    <polyline points="${path(next)}" fill="none" stroke="var(--fg)" stroke-width="1.5" stroke-dasharray="3 3"/>${gusts}${ticks}</svg>`
+}
+
+// Schéma de la carte, à toucher pour l'agrandir. tafs : pour trouver celui du même terrain
+function rwyZoom(m, i, tafs) {
+  const small = rwySVG(m), ends = m._rwys || []
+  if (!small) return ""
+  const now = Date.now() / 1000, hz = t => zulu(new Date(t * 1000)), key = "r" + i
+  const extra = (name, x, from, to, t) => ({ name, wdir: x.wdir, wspd: x.wspd, wgst: x.wgst, when: from > t ? `de ${hz(from)} à ${hz(to)}` : `${name.startsWith("BECMG") ? "d'ici" : "jusqu'à"} ${hz(to)}` })
+  const trends = windTrends(m)
+  const trendAt = (t, src) => trends.filter(x => t <= x.to && (t >= x.from || t === m.obsTime)).map(x => extra(x.type + src, x, x.from, x.to, t))
+  const hist = (m._hist && m._hist.length ? m._hist : [{ t: m.obsTime, wdir: m.wdir, wspd: m.wspd, wgst: m.wgst, sec: windSector(m) }])
+    .filter(h => h.t === m.obsTime || h.t >= now - HIST_H * 3600)
+  const list = hist.map(h => ({ t: h.t, w: h, sec: h.sec, extras: h.t === m.obsTime ? trendAt(h.t, "") : [] }))
+  // Après maintenant : le TAF du terrain, avec la tendance du dernier METAR tant qu'elle court
+  const taf = tafs.find(t => t.icaoId === m.icaoId), fc = taf ? tafPeriods(taf) : [], first = Math.floor(now / 600) * 600 + 600
+  for (let t = first; t <= now + CEIL_H * 3600; t += 600) {
+    const s = taf && tafStateAt(taf, fc, t)
+    if (s && isWind(s.wind)) {
+      const own = s.extra.filter(e => isWind(e.f)).map(e => extra(e.name, e.f, e.f.timeFrom, e.to, t))
+      const seen = own.map(windText)
+      list.push({ t, w: s.wind, n: "Prévision à ", extras: own.concat(trendAt(t, " du METAR").filter(x => !seen.includes(windText(x)))) })
+    } else {
+      const on = trendAt(t, "").sort((a, b) => windForce(b) - windForce(a))
+      if (on.length) list.push({ t, w: on[0], extras: on, trend: true })
+    }
+  }
+  for (const o of list) {
+    // Vent le plus fort de l'heure : rafales du vent affiché, ou TEMPO, PROB, BECMG
+    const all = o.extras.map(x => ({ ...x, name: `${x.name} ${windText(x)}${x.wgst ? ", au plus fort des rafales" : ""}` }))
+    if (isWind(o.w) && o.w.wgst && !o.trend) all.unshift({ ...o.w, name: `rafales à ${o.w.wgst} kt` })
+    const top = all.sort((a, b) => windForce(b) - windForce(a))[0]
+    const more = top && (!isWind(o.w) || windForce(top) > o.w.wspd || (windNum(top.wdir) && top.wspd && top.wdir !== o.w.wdir))
+    if (more) o.top = top
+  }
+  list.sort((a, b) => a.t - b.t)
+  const room = list.some(o => o.top)
+  // Ordre du tableau fixé à l'ouverture : la meilleure piste du dernier relevé, son autre sens, puis les suivantes
+  const best = (crosswind(m) || {}).rwy, pairs = []
+  for (let k = 0; k < ends.length; k += 2) pairs.push(ends.slice(k, k + 2).sort((a, b) => (b.name === best) - (a.name === best)))
+  const rows = pairs.sort((a, b) => (b[0].name === best) - (a[0].name === best)).flat()
+  const items = list.map(o => {
+    const lines = o.extras.map(x => `<div>${esc(x.name)} ${esc(windText(x))} <small>${x.when}</small></div>`).join("")
+    const strongest = o.extras.slice().sort((a, b) => windForce(b) - windForce(a))[0]
+    return { t: o.t, n: o.n, h: `<div class="rc"><b>${esc(windText(o.w))}</b><div class="rx">${lines}</div></div><div class="rs">${rwyBigSVG(m, o.w, strongest, isWind(o.w) && windNum(o.w.wdir) ? o.sec : null)}</div>${rwyTable(m, rows, o.w, o.top, room)}` }
+  })
+  const slider = ZOOMS.map(z => `<template data-o="${z.id}">${rwyTimeSVG(list, now, m.icaoId, z)}</template>`).join("")
+  return `<div class="zoom rz" data-k="${key}" role="button" tabindex="0" aria-label="Agrandir le schéma des pistes">${small}${slider}</div>` + zoomData(key, "Pistes " + m.icaoId, "rwy", items)
+}
 
 // ---------- NOTAM et TEMSI (SOFIA-Briefing) ----------
 const SOFIA = "https://sofia-briefing.aviation-civile.gouv.fr/sofia"
@@ -1066,7 +1298,8 @@ async function getData() {
       loadJSON(`https://aviationweather.gov/api/data/taf?ids=${ids.join(",")}&format=json`).catch(() => null),
       getNotams(places.map(p => p.id)).catch(() => null),
       getTemsi().catch(() => null),
-      ...metars.map(async m => { m._rwys = await getRunways(m.icaoId) })
+      ...metars.map(async m => { m._rwys = await getRunways(m.icaoId) }),
+      config.runsInApp ? attachHistory(metars) : null // relevés passés, pour le curseur des pistes agrandies
     ])
     for (const m of metars) {
       const own = (tafs || []).filter(t => t.icaoId === m.icaoId && t.rawTAF).sort((a, b) => Date.parse(b.issueTime) - Date.parse(a.issueTime))[0]
@@ -1194,7 +1427,7 @@ const fmtAge = min => min < 60 ? `${min} min` : `${Math.floor(min / 60)}h${two(m
 // ---------- Page du bulletin ----------
 function tafBlock(t, charts) {
   const head = `<p class="tt"><b>TAF ${esc(t.icaoId)}</b> ${esc(tafValidity(t))}${t._other ? `<br>Terrain sans TAF : celui de ${esc(nameElev(t))}, à ${Math.round(t._d)} km de toi` : ""}</p>`
-  return head + friseHTML(t) + (charts ? tafCeilSVG(t) + tafWindSVG(t) : "") + `<pre>${esc(tafLines(t))}</pre>`
+  return head + friseHTML(t) + (charts ? tafCharts(t, 0) : "") + `<pre>${esc(tafLines(t))}</pre>`
 }
 
 function summaryCard(d) {
@@ -1230,13 +1463,15 @@ function buildHTML(d) {
   df.dateFormat = "EEEE d MMMM, HH'h'mm"
   const place = x => `${esc(nameElev(x))}, à ${Math.round(x._d)} km`
   const age = m => { const a = ageMin(m); return a > 75 ? `<span style="color:var(--wind)">il y a ${fmtAge(a)}</span>` : `il y a ${a} min` }
-  const card = (m, i) => metarCard(m, place(m), age(m), m._taf ? tafBlock(m._taf, i === 0) : `<p class="tt">${i ? "Pas de TAF pour ce terrain." : "Aucun TAF à proximité."}</p>`)
+  const tafs = d.metars.map(m => m._taf).filter(Boolean)
+  const card = (m, i) => metarCard(m, place(m), age(m), m._taf ? tafBlock(m._taf, i === 0) : `<p class="tt">${i ? "Pas de TAF pour ce terrain." : "Aucun TAF à proximité."}</p>`, rwyZoom(m, i, tafs))
   const warn = [d.stale ? `⚠️ ${staleLabel(d)} : bulletin gardé en mémoire${d.ts ? `, du ${dayHour(d.ts)}` : ""}. Ne pas l'utiliser tel quel.` : "", d.metars.length && d.old ? `📍 Position actuelle indisponible : ${oldPos(d)}.` : ""].filter(Boolean)
   const legend = ["VFR", "MVFR", "IFR", "LIFR"].map(c => `<span><i style="background:${HEX[c]}"></i>${c}</span>`).join("")
   const main = !d.metars.length ? `<p class="s">Aucune donnée. Relance le script dans un moment.</p>` : `
   ${summaryCard(d)}
   <h2>Terrain le plus proche</h2>
   <div class="legend">${legend}<span>· liseré du haut = TEMPO / PROB</span></div>
+  <p class="hint">Touche un graphique ou le schéma des pistes pour l'agrandir.</p>
   ${card(d.metars[0], 0)}
   <h2>NOTAM des prochaines 24 h</h2>
   <div class="cards">${d.places.map(p => notamCard(p, d.notams && d.notams[p.id])).join("")}</div>
@@ -1249,8 +1484,8 @@ function buildHTML(d) {
 
   return `<!DOCTYPE html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
   <style>
-    :root{color-scheme:light dark;--bg:#f4f6f9;--fg:#111;--sub:#5c6370;--card:#fff;--empty:#dfe3e8;--line:#d5dae1;--rwy:#4a5361;--rwy2:#b4bbc6;--wind:#c24a00;--cMVFR:#1f69a6;--cIFR:#c0392b;--cLIFR:#9426a8;--act:#0066d6}
-    @media(prefers-color-scheme:dark){:root{--bg:#15181d;--fg:#f2f2f2;--sub:#9aa0a8;--card:#1f232a;--empty:#2a2f37;--line:#3a414b;--rwy:#5d6776;--rwy2:#48515d;--wind:#ff9d4d;--cMVFR:#6db8f2;--cIFR:#ff8a7a;--cLIFR:#e08cf0;--act:#4da3ff}}
+    :root{color-scheme:light dark;--bg:#f4f6f9;--fg:#111;--sub:#5c6370;--card:#fff;--empty:#dfe3e8;--line:#d5dae1;--rwy:#4a5361;--rwy2:#b4bbc6;--wind:#c24a00;--cMVFR:#1f69a6;--cIFR:#c0392b;--cLIFR:#9426a8}
+    @media(prefers-color-scheme:dark){:root{--bg:#15181d;--fg:#f2f2f2;--sub:#9aa0a8;--card:#1f232a;--empty:#2a2f37;--line:#3a414b;--rwy:#5d6776;--rwy2:#48515d;--wind:#ff9d4d;--cMVFR:#6db8f2;--cIFR:#ff8a7a;--cLIFR:#e08cf0}}
     body{margin:0;padding:16px 14px 40px;background:var(--bg);color:var(--fg);font:15px -apple-system,system-ui;-webkit-text-size-adjust:100%}
     h1{font-size:24px;margin:4px 4px 2px;letter-spacing:-.01em}
     h2{font-size:17px;margin:22px 4px 8px}
@@ -1297,11 +1532,73 @@ function buildHTML(d) {
     summary{margin-top:12px;color:var(--act);font-size:15px;padding:8px 0}
     .bt{display:block;text-align:center;text-decoration:none;font-weight:650;padding:12px;border-radius:10px;margin-bottom:8px;background:color-mix(in srgb,var(--act) 14%,transparent)}
     @media(min-width:760px){.cards{grid-template-columns:1fr 1fr;align-items:start}.card:only-child{grid-column:1/-1}}
-  </style></head><body>
+    .zoom{cursor:pointer;-webkit-tap-highlight-color:transparent}
+    .hint{color:var(--sub);font-size:12px;margin:-2px 4px 8px}
+    #zv{position:fixed;inset:0;z-index:9;display:flex;flex-direction:column;gap:10px;box-sizing:border-box;padding:6px 12px calc(14px + var(--sb,0px));background:var(--bg);-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;touch-action:pan-y}
+    #zv[hidden]{display:none}
+    /* Cadre de la page. Pendant l'animation, il la coupe au bord gauche de l'écran agrandi : derrière les boutons de Scriptable,
+       iOS n'affiche pas l'écran agrandi (élément fixe) mais laisse passer la page, qui se voyait donc au-dessus de lui */
+    #pw{display:flow-root;position:relative;margin:-16px -14px -40px;padding:16px 14px 40px}
+    #pw.mv{overflow:hidden;min-height:calc(100vh + 160px);padding-bottom:140px}
+    /* Ombre de l'écran agrandi : dessinée au bord du cadre et non sur l'écran agrandi, pour monter elle aussi derrière les boutons */
+    #pw.mv::after{content:"";position:absolute;right:0;top:0;bottom:0;width:34px;pointer-events:none;
+      background:linear-gradient(to left,rgba(0,0,0,.149),rgba(0,0,0,.116) 15%,rgba(0,0,0,.083) 29%,rgba(0,0,0,.053) 44%,rgba(0,0,0,.031) 59%,rgba(0,0,0,.012) 79%,transparent)}
+    #zv.an{pointer-events:none}
+    .zh{position:relative;display:flex;align-items:center;justify-content:center;min-height:44px}
+    .zh b{font-size:17px}
+    /* Bouton rond en verre, réglé sur le ✕ de Scriptable (mesuré en mode sombre et en mode clair) : même place, centre de la couleur du fond en clair,
+       éclat et reflet en haut et en bas, fin bord plus foncé sur les côtés. Éclat, reflet et bord sont dessinés avec la flèche pour rester réguliers. Scriptable place le ✕ à 20 points du bord sur iPhone, 10 sur iPad. */
+    #zb{position:absolute;left:8px;top:0;width:44px;height:44px;padding:0;display:grid;place-items:center;border:0;border-radius:50%;color:var(--fg);touch-action:pan-y;-webkit-tap-highlight-color:transparent;
+      background:var(--gl1);-webkit-backdrop-filter:blur(18px) saturate(var(--gl7));backdrop-filter:blur(18px) saturate(var(--gl7));
+      box-shadow:0 4px 8px -2px var(--gl4);transition:transform .45s cubic-bezier(.3,1.9,.45,1)}
+    #zb svg{position:absolute;left:-1px;top:-1px}
+    @media(min-width:700px) and (min-height:700px){#zb{left:-2px}}
+    /* Sous le doigt : le bouton grossit et s'éclaire ; au relâchement, il reprend sa forme avec un léger rebond */
+    #zb::after{content:"";position:absolute;inset:0;border-radius:50%;background:radial-gradient(circle at 50% 40%,var(--gl5),transparent 75%);opacity:0;transition:opacity .4s}
+    #zb.on{transform:scale(1.2);transition:transform .16s cubic-bezier(.2,.8,.3,1)}
+    #zb.on::after{opacity:1;transition-duration:.1s}
+    #zr{flex:none;background:var(--card);border-radius:14px;padding:12px 14px;box-sizing:border-box;overflow:auto;touch-action:pan-y}
+    #zt{font-size:15px;font-weight:650;font-variant-numeric:tabular-nums}#zt span{font-weight:400;color:var(--sub);font-size:13px}
+    #zr p{margin:8px 0 0;font-size:13px}
+    .zg{display:grid;grid-template-columns:1.25fr 1fr;gap:8px 12px;margin-top:8px}
+    .zg i{display:block;font-style:normal;font-size:12px;color:var(--sub)}
+    .zg b{font-size:19px;font-weight:650;font-variant-numeric:tabular-nums}.zg .b{display:inline-block;font-size:13px;margin-top:2px}
+    .tr .b{margin-left:4px}
+    #zc{flex:1;min-height:0;touch-action:none;cursor:crosshair}
+    #zc svg{width:100%;height:100%;margin:0}
+    #zc .cur{stroke:var(--act);stroke-width:2;vector-effect:non-scaling-stroke}
+    /* Pistes agrandies : vent, schéma et tableau, puis le curseur d'heure en bas */
+    .rz{flex:none;width:112px}
+    #zv.rv #zr{flex:1;min-height:0;display:flex;flex-direction:column;background:none;border-radius:0;padding:0}
+    #zv.rv #zt{background:var(--card);border-radius:14px 14px 0 0;padding:12px 14px 0}
+    #zv.rv #zd{display:contents}
+    #zv.rv #zc{flex:none}#zv.rv #zc svg{height:auto;display:block;overflow:visible}
+    .rc{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;align-content:flex-start;gap:2px 12px;min-height:var(--rc,0);box-sizing:border-box;padding:5px 14px 11px;border-radius:0 0 14px 14px;background:var(--card)}
+    .rc>b{font-size:21px;font-weight:650;font-variant-numeric:tabular-nums}
+    .rx{color:var(--wind);font-size:13px;font-weight:650;line-height:1.45;margin-left:auto}.rx small{font-size:12px;font-weight:400}
+    .rs{--card:var(--bg);flex:1 1 0;min-height:230px;margin:8px 0;display:flex}.rs svg{width:100%;height:100%}
+    .rt{background:var(--card);border-radius:14px;padding:6px 8px 8px;font-variant-numeric:tabular-nums}
+    .rl{display:grid;grid-template-columns:1.2fr 1fr 1fr;gap:8px;align-items:center;padding:3px 8px;border-radius:8px;font-size:14px;line-height:1.25}
+    .rl>:first-child{display:flex;align-items:center}.rl b{flex:none;width:44px;font-size:18px}.rl small{font-size:11px;line-height:1.2;color:var(--sub)}.rl small b{display:inline;font-size:11px;font-weight:600;color:var(--fg)}
+    .rl span{display:block;font-weight:600}.rl em{display:block;font-style:normal;font-size:12px;color:var(--wind)}
+    .rl.on{background:color-mix(in srgb,var(--act) 17%,transparent);box-shadow:inset 3px 0 var(--act)}
+    .rl.th{font-size:12px;color:var(--sub)}
+    #zr .rt p{margin:4px 8px 0;font-size:11px;color:var(--wind)}
+    #zr .rt p.ld{color:var(--sub)}
+    #zc .knob{fill:var(--act);stroke:#fff;stroke-width:2}
+    :root{--act:#0066d6;--gl1:transparent;--gl2:1;--gl3:.32;--gl4:rgba(0,0,0,.03);--gl7:1;--gl8:1;--gl5:rgba(0,102,214,.28);--gl6:#0d0e10}
+    @media(prefers-color-scheme:dark){:root{--act:#4da3ff;--gl1:rgba(250,253,255,.137);--gl2:.2;--gl3:.85;--gl4:transparent;--gl7:1.8;--gl8:.045;--gl5:rgba(255,255,255,.55);--gl6:#fff}}
+    @media(min-width:700px) and (orientation:portrait){.zg{grid-template-columns:repeat(4,1fr)}}
+    @media(orientation:landscape){#zv{display:grid;grid-template:auto 1fr/1fr 2.15fr}#zv[hidden]{display:none}.zh{grid-column:1/-1}#zr{min-height:0;align-self:start;max-height:100%}}
+    @media(orientation:landscape) and (max-height:600px){#zr{padding:8px 12px}#zr .zg b{font-size:16px}.zg .b{font-size:12px!important}.zg{gap:4px 10px;margin-top:4px}#zr .tr{margin-top:6px;line-height:1.35;font-size:12px}}
+    @media(orientation:landscape){#zv.rv{grid-template:auto minmax(0,1fr) auto/minmax(0,1fr)}#zv.rv #zr{display:grid;grid-template:auto auto minmax(0,1fr)/1.1fr 1fr;column-gap:12px;align-self:stretch;overflow:hidden}.rs{grid-column:2;grid-row:1/4;min-height:0;margin:0}.rt{margin-top:8px;overflow:auto;touch-action:pan-y;align-self:start;max-height:calc(100% - 8px);box-sizing:border-box}}
+    @media(orientation:landscape) and (max-height:600px){.rl{padding:1px 8px;line-height:1.15;font-size:13px}.rl b{font-size:16px}.rl small{line-height:1.1}.rl em{font-size:11px}.rt{padding:4px 8px 5px}}
+  </style></head><body><div id="pw"><div id="pg">
   <h1>Bulletin météo</h1><p class="day">${esc(cap1(df.string(new Date(d.ts || Date.now()))))}</p>
   ${warn.map(w => `<p class="stale">${esc(cap1(w))}</p>`).join("")}
   ${main}
   <p class="s nb" style="margin-top:24px">Aide à la préparation : ne remplace pas le dossier météo et NOTAM officiel avant un vol. Sources : NOAA (METAR, TAF), SOFIA-Briefing, DGAC / SIA (NOTAM), Météo-France (TEMSI).</p>
+  </div></div>
   <script>
     // Texte des graphiques : même taille à l'écran sur iPhone et iPad
     function fitCharts() {
@@ -1314,11 +1611,257 @@ function buildHTML(d) {
           if (l.getAttribute("stroke-width") === "2") l.classList.add("tk")
           if (l.classList.contains("tk")) l.setAttribute("stroke-width", 2 * f)
         })
+        s.querySelectorAll("circle").forEach(function (c) { c.setAttribute("r", 2.6 * f); c.setAttribute("stroke-width", 1.5 * f) })
       })
     }
     fitCharts()
     addEventListener("resize", fitCharts)
-  </script></body></html>`
+  </script>
+  <div id="zv" hidden>
+    <div class="zh"><button id="zb" aria-label="Retour"><svg viewBox="0 0 46 46" width="46" height="46" aria-hidden="true"><defs>
+      <linearGradient id="zg1" x2="0" y2="1"><stop offset=".02" stop-color="#fff"/><stop offset=".05" stop-color="#fff" stop-opacity=".74"/><stop offset=".1" stop-color="#fff" stop-opacity=".38"/><stop offset=".16" stop-color="#fff" stop-opacity=".2"/><stop offset=".25" stop-color="#fff" stop-opacity="0"/><stop offset=".5" stop-color="#fff" stop-opacity="0"/><stop offset=".8" stop-color="#fff" stop-opacity=".35"/><stop offset=".9" stop-color="#fff" stop-opacity=".5"/><stop offset=".95" stop-color="#fff" stop-opacity=".78"/><stop offset=".98" stop-color="#fff"/></linearGradient>
+      <linearGradient id="zg2" x2="0" y2="1"><stop stop-color="#fff"/><stop offset=".15" stop-color="#fff" stop-opacity=".45"/><stop offset=".4" stop-color="#fff" stop-opacity="0"/><stop offset=".6" stop-color="#fff" stop-opacity="0"/><stop offset=".85" stop-color="#fff" stop-opacity=".45"/><stop offset="1" stop-color="#fff"/></linearGradient>
+      <linearGradient id="zg3"><stop/><stop offset=".15" stop-opacity=".53"/><stop offset=".5" stop-opacity=".25"/><stop offset=".85" stop-opacity=".53"/><stop offset="1"/></linearGradient></defs>
+      <circle cx="23" cy="23" r="22" fill="url(#zg1)" style="opacity:var(--gl8)"/><circle cx="23" cy="23" r="21.5" fill="none" stroke="url(#zg2)" stroke-width=".9" style="opacity:var(--gl2)"/><circle cx="23" cy="23" r="22.3" fill="none" stroke="url(#zg3)" stroke-width=".56" style="opacity:var(--gl3)"/>
+      <path d="M26.5 15l-8 8 8 8" fill="none" stroke="var(--gl6)" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg></button><b id="zn"></b></div>
+    <div id="zr"><div id="zt"></div><div id="zd"></div></div>
+    <div id="zc"></div>
+  </div>
+  <script>
+    // Graphique agrandi : ouverture au toucher, lecture au doigt, retour à la page là où on l'a laissée
+    (function () {
+      var $ = function (id) { return document.getElementById(id) }
+      var box = null, data = null, svg = null, plot = null, cur = null, knob = null, html = "", sel = 0, scroll = 0
+      var two = function (n) { return String(n).padStart(2, "0") }
+      function scale() {
+        var r = svg.getBoundingClientRect(), v = svg.viewBox.baseVal, k = Math.min(r.width / v.width, r.height / v.height)
+        return { k: k, left: r.left + (r.width - v.width * k) / 2 }
+      }
+      // Affiche la valeur la plus proche de l'heure t, parmi celles que couvre le graphique
+      function show(t) {
+        var best = -1
+        data.s.forEach(function (o, i) {
+          if (o.t < plot[0] - 1 || o.t > plot[1] + 1) return
+          if (best < 0 || Math.abs(o.t - t) < Math.abs(data.s[best].t - t)) best = i
+        })
+        if (best < 0) return
+        var o = data.s[best], d = new Date(o.t * 1000), now = Date.now() / 1000
+        sel = o.t
+        var x = plot[2] + (o.t - plot[0]) / (plot[1] - plot[0]) * (plot[3] - plot[2])
+        cur.setAttribute("x1", x); cur.setAttribute("x2", x)
+        if (knob) knob.setAttribute("cx", x)
+        var min = Math.round(Math.abs(o.t - now) / 60), ago = min < 60 ? min + " min" : Math.floor(min / 60) + " h " + two(min % 60)
+        var name = o.n ? o.n : data.kind === "taf" ? "Prévision à " : o.t > data.now ? "Tendance à " : "Relevé de "
+        $("zt").innerHTML = name + two(d.getUTCHours()) + two(d.getUTCMinutes()) + "Z <span>(" + two(d.getHours()) + ":" + two(d.getMinutes()) + " loc.) · " + (o.t > now ? "dans " : "il y a ") + ago + "</span>"
+        while (best > 0 && data.s[best].h === undefined) best--
+        if (html === data.s[best].h) return
+        var rows = $("zd").querySelector(".rt"), top = rows ? rows.scrollTop : 0
+        $("zd").innerHTML = html = data.s[best].h
+        rows = $("zd").querySelector(".rt") // absent quand un graphique s'ouvre après des pistes
+        if (rows) rows.scrollTop = top // tableau défilé (écran couché) : il reste en place
+      }
+      function rwy() { return data.kind === "rwy" }
+      // Hauteur fixe, celle du texte le plus long : le graphique ne bouge pas sous le doigt
+      function fixHeight(portrait) {
+        var z = $("zr"), max = 0
+        z.style.height = rwy() ? "" : "auto"
+        html = ""
+        if (rwy()) { // seule la carte du vent change de hauteur : on réserve la plus grande
+          z.style.removeProperty("--rc")
+          data.s.forEach(function (o) { if (o.h) { $("zd").innerHTML = o.h; max = Math.max(max, $("zd").firstElementChild.offsetHeight) } })
+          z.style.setProperty("--rc", max + "px")
+          return
+        }
+        if (!portrait) return
+        data.s.forEach(function (o) { if (o.h) { $("zd").innerHTML = o.h; max = Math.max(max, z.offsetHeight) } })
+        z.style.height = Math.min(max, innerHeight * 0.42) + "px"
+      }
+      // Taille figée à l'ouverture : quand la page est masquée, iOS retire du bas de l'écran la bande de la barre d'accueil,
+      // et tout rétrécissait d'un coup à la fin du mouvement. Cette bande est donc laissée vide dès le départ.
+      var wide = 0
+      function lock() {
+        var z = $("zv"), small = Math.min(screen.width, screen.height) < 700
+        wide = innerWidth
+        z.style.height = ""
+        z.style.setProperty("--sb", ($("pg").hidden ? 0 : !small ? 20 : innerWidth > innerHeight ? 21 : 34) + "px")
+        z.style.height = z.offsetHeight + "px"
+      }
+      function draw() {
+        var o = matchMedia("(orientation:landscape)").matches ? "l" : "p"
+        $("zt").textContent = "–"
+        fixHeight(o === "p")
+        $("zc").innerHTML = box.querySelector('template[data-o="' + o + '"]').innerHTML
+        svg = $("zc").firstElementChild
+        svg.setAttribute("preserveAspectRatio", "xMidYMin")
+        plot = svg.dataset.plot.split(",").map(Number)
+        cur = document.createElementNS("http://www.w3.org/2000/svg", "line")
+        cur.setAttribute("class", "cur"); cur.setAttribute("y1", plot[4]); cur.setAttribute("y2", plot[5])
+        svg.appendChild(cur)
+        knob = null
+        if (rwy()) {
+          knob = document.createElementNS("http://www.w3.org/2000/svg", "circle")
+          knob.setAttribute("class", "knob"); knob.setAttribute("r", 7); knob.setAttribute("cy", plot[5])
+          svg.appendChild(knob)
+        }
+        var k = scale().k, f = innerWidth < 760 ? 1 : 1.1 / k
+        svg.querySelectorAll("text").forEach(function (t) { t.style.fontSize = Math.min(13 / k, 9.2) + "px" })
+        svg.querySelectorAll('polyline,line').forEach(function (l) { if (l.getAttribute("stroke-width") === "2") l.setAttribute("stroke-width", 2 * f) })
+        show(sel)
+      }
+      function open(b) {
+        settle()
+        box = b; data = JSON.parse($("z-" + b.dataset.k).textContent)
+        // Au départ : le dernier relevé, ou l'heure actuelle pour un TAF
+        var past = data.s.filter(function (o) { return o.t <= data.now })
+        sel = data.kind === "taf" || !past.length ? Date.now() / 1000 : past[past.length - 1].t
+        $("zn").textContent = data.title
+        $("zv").classList.toggle("rv", rwy())
+        scroll = Math.max(0, scrollY)
+        headroom(true)
+        $("zv").hidden = false
+        document.body.style.overflow = "hidden"
+        lock()
+        draw()
+        slide(1, 0, opened)
+      }
+      // La page est masquée une fois l'écran agrandi en place, sinon elle resterait visible en haut, derrière la barre d'état et les boutons de Scriptable
+      function opened() { $("pg").hidden = true; headroom(false); scrollTo(0, 0) }
+      // Rien ne se dessine au-dessus du début de la page : pour que l'ombre monte jusqu'en haut de l'écran même sans défilement,
+      // la page est allongée en haut le temps du mouvement, et défilée d'autant. Rien ne bouge à l'écran.
+      function headroom(on) {
+        var room = on ? Math.max(0, 140 - scroll) : 0
+        $("pw").style.paddingTop = room ? 16 + room + "px" : ""
+        scrollTo(0, scroll + room)
+      }
+      function closed() {
+        headroom(false)
+        $("zv").hidden = true; $("zc").innerHTML = ""
+        document.body.style.overflow = ""
+      }
+      function reveal() {
+        $("pg").hidden = false
+        fitCharts() // l'écran a pu tourner entre-temps
+        headroom(true)
+      }
+      function close() {
+        settle()
+        if (!box) return
+        box = null
+        reveal()
+        slide(0, 1, closed)
+      }
+      // Glissement à la manière d'iOS : l'écran agrandi arrive par la droite et y repart, la page bouge un peu dessous.
+      // q : part de l'écran agrandi sortie à droite (0 en place, 1 parti)
+      var anims = [], end = null
+      // Le bord droit du cadre suit le bord gauche de l'écran agrandi ; la page est décalée d'autant dans l'autre sens, moins ses 28 %.
+      var PARTS = ["zv", "pw", "pg"]
+      function pose(q) {
+        var w = $("pw").offsetWidth, x = function (v) { return "translateX(" + v + "px)" }
+        return [{ transform: x(q * w) }, { transform: x((q - 1) * w) }, { transform: x((1 - q) * 0.72 * w), opacity: 0.55 + 0.45 * q }]
+      }
+      function moving(on) { ["zv", "pw"].forEach(function (id) { $(id).classList.toggle("mv", on) }) }
+      function slide(from, to, done) {
+        end = done
+        if (matchMedia("(prefers-reduced-motion:reduce)").matches || !$("zv").animate) return settle()
+        var a = pose(from), b = pose(to), o = { duration: 160 + 220 * Math.abs(to - from), easing: "cubic-bezier(.32,.72,0,1)", fill: "both" }
+        moving(true)
+        $("zv").classList.add("an")
+        anims = PARTS.map(function (id, i) { return $(id).animate([a[i], b[i]], o) })
+        anims[0].onfinish = settle
+      }
+      // Termine le mouvement en cours, tout de suite si un autre toucher arrive avant la fin
+      function settle() {
+        if (!end) return
+        var done = end
+        end = null; swipe = null
+        done()
+        anims.forEach(function (a) { a.onfinish = null; a.cancel() })
+        anims = []
+        PARTS.forEach(function (id) { $(id).style.transform = $(id).style.opacity = "" })
+        moving(false)
+        $("zv").classList.remove("an")
+      }
+
+      // Retour en balayant depuis le bord gauche : l'écran suit le doigt, puis part ou revient selon l'élan.
+      // Cette bande est à gauche des graphiques, la lecture au doigt n'est donc pas gênée.
+      var EDGE = 32, swipe = null, swiped = 0
+      $("zv").addEventListener("pointerdown", function (e) {
+        if (!box || end || !e.isPrimary || e.clientX > EDGE) return
+        swipe = { id: e.pointerId, x: e.clientX, y: e.clientY, on: false, q: 0, v: 0, lx: e.clientX, lt: e.timeStamp }
+      })
+      $("zv").addEventListener("pointermove", function (e) {
+        var s = swipe
+        if (!s || e.pointerId !== s.id) return
+        var dx = e.clientX - s.x, dy = Math.abs(e.clientY - s.y)
+        if (!s.on) {
+          if (dy > 10 && dy > dx) { swipe = null; return }
+          if (dx < 8 || dx < dy) return
+          s.on = true
+          s.x += 8 // pas de saut au départ
+          dx -= 8
+          press(false)
+          try { this.setPointerCapture(e.pointerId) } catch (x) {}
+          reveal()
+          end = opened
+          moving(true)
+        }
+        if (e.timeStamp > s.lt) s.v = 0.6 * (e.clientX - s.lx) / (e.timeStamp - s.lt) + 0.4 * s.v
+        s.lx = e.clientX; s.lt = e.timeStamp
+        s.q = Math.max(0, Math.min(1, dx / innerWidth))
+        var p = pose(s.q)
+        PARTS.forEach(function (id, i) { $(id).style.transform = p[i].transform; $(id).style.opacity = p[i].opacity || "" })
+      })
+      ;["pointerup", "pointercancel"].forEach(function (n) {
+        $("zv").addEventListener(n, function (e) {
+          var s = swipe
+          if (!s || e.pointerId !== s.id) return
+          swipe = null
+          if (!s.on) return
+          swiped = Date.now()
+          var v = e.timeStamp - s.lt > 80 ? 0 : s.v // doigt arrêté avant d'être levé : pas d'élan
+          var leave = n === "pointerup" && (v > 0.35 || (s.q > 0.5 && v > -0.35))
+          if (leave) box = null
+          slide(s.q, leave ? 1 : 0, leave ? closed : opened)
+        })
+      })
+
+      // Bouton retour : il réagit sous le doigt, assez longtemps pour que ça se voie même sur un toucher bref
+      var down = 0
+      function press(on) { $("zb").classList.toggle("on", on); if (on) down = Date.now() }
+      $("zb").addEventListener("pointerdown", function () { press(true) })
+      ;["pointerup", "pointercancel"].forEach(function (n) { $("zb").addEventListener(n, function () { setTimeout(press, Math.max(0, 130 - (Date.now() - down)), false) }) })
+      $("zb").addEventListener("click", function () {
+        if (Date.now() - swiped < 400) return
+        setTimeout(close, Math.max(0, 130 - (Date.now() - down)))
+      })
+      document.querySelectorAll(".zoom").forEach(function (b) {
+        b.addEventListener("click", function () { open(b) })
+        b.addEventListener("keydown", function (e) { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(b) } })
+      })
+      addEventListener("keydown", function (e) { if (box && e.key === "Escape") close() })
+      addEventListener("resize", function () {
+        if (box && innerWidth === wide) return // seule la hauteur utile change : voir lock
+        settle()
+        if (box) { lock(); draw() }
+      })
+      var on = false
+      function move(e) {
+        var s = scale(), v = svg.viewBox.baseVal
+        show(plot[0] + (v.x + (e.clientX - s.left) / s.k - plot[2]) / (plot[3] - plot[2]) * (plot[1] - plot[0]))
+      }
+      // Aucun défilement ni zoom de la page pendant la lecture (sinon le toucher suivant peut être ignoré)
+      $("zc").addEventListener("touchstart", function (e) { e.preventDefault() }, { passive: false })
+      $("zc").addEventListener("pointerdown", function (e) {
+        if (e.clientX <= EDGE) return // bord gauche : retour en balayant
+        on = true
+        try { this.setPointerCapture(e.pointerId) } catch (x) {}
+        move(e)
+      })
+      $("zc").addEventListener("pointermove", function (e) { if (on) move(e) })
+      ;["pointerup", "pointercancel"].forEach(function (n) { $("zc").addEventListener(n, function () { on = false }) })
+    })()
+  </script>
+  </body></html>`
 }
 
 // Les liens s'ouvrent dans Safari. Celui de la TEMSI est redemandé au moment du toucher, car il change à chaque demande.

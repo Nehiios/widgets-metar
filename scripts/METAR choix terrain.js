@@ -1915,7 +1915,8 @@ function buildHTML(d) {
         if (html === data.s[best].h) return
         var rows = $("zd").querySelector(".rt"), top = rows ? rows.scrollTop : 0
         $("zd").innerHTML = html = data.s[best].h
-        if (rows) $("zd").querySelector(".rt").scrollTop = top // tableau défilé (écran couché) : il reste en place
+        rows = $("zd").querySelector(".rt") // absent quand un graphique s'ouvre après des pistes
+        if (rows) rows.scrollTop = top // tableau défilé (écran couché) : il reste en place
       }
       function rwy() { return data.kind === "rwy" }
       // Hauteur fixe, celle du texte le plus long : le graphique ne bouge pas sous le doigt
