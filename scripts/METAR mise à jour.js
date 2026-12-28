@@ -7,7 +7,7 @@
 // Rien n'est écrit si un téléchargement échoue ou si un script reçu est incomplet.
 
 const DEPOT = "https://raw.githubusercontent.com/Nehiios/widgets-metar/main/"
-const SCRIPTS = ["METAR proche détail", "METAR choix terrain", "METAR proche", "METAR mise à jour"]
+const SCRIPTS = ["METAR proche détail", "METAR choix terrain", "METAR proche", "METAR bulletin", "METAR mise à jour"]
 
 // Dossier des scripts : iCloud ou stockage local, selon le réglage de Scriptable
 let fm = FileManager.local()

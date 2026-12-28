@@ -4,7 +4,7 @@ Widgets météo aéronautique (METAR / TAF) pour l'app Scriptable, sur iPhone et
 
 ## Contenu
 
-- `scripts/` : les trois widgets, et « METAR mise à jour » qui les met à jour sur l'appareil.
+- `scripts/` : les trois widgets, « METAR bulletin » (le bulletin du matin), et « METAR mise à jour » qui les met à jour sur l'appareil.
 - `terrains.json` : coordonnées et pistes (caps vrais, longueurs, revêtements) des terrains français. GitHub le refait seul le 1er et le 16 de chaque mois.
 - `ecarts.md` : les différences entre les deux sources, et les valeurs laissées vides. Refait en même temps que `terrains.json`.
 - `outils/` : le programme qui fabrique ces deux fichiers.
@@ -12,6 +12,17 @@ Widgets météo aéronautique (METAR / TAF) pour l'app Scriptable, sur iPhone et
 ## Mettre à jour les widgets
 
 Dans Scriptable, lancer « METAR mise à jour », puis toucher « Mettre à jour ».
+
+## Recevoir le bulletin du matin
+
+Dans l'app Raccourcis, onglet Automatisation : « Heure de la journée », 7h10, tous les jours, « Exécuter immédiatement ». Ajouter l'action Scriptable « Run Script » et choisir « METAR bulletin », avec « Run In App » désactivé. Autoriser les notifications de Scriptable, et sa position.
+
+Le script envoie une notification ; la toucher ouvre le bulletin complet.
+
+- **NOTAM** : [SOFIA-Briefing](https://sofia-briefing.aviation-civile.gouv.fr/) (DGAC / SIA), NOTAM des terrains seulement.
+- **TEMSI** : lien vers la carte de Météo-France. Elle n'est pas recopiée, ses conditions d'utilisation ne le permettent pas.
+
+Ce bulletin ne remplace pas le dossier météo et NOTAM officiel avant un vol.
 
 ## Source des terrains
 
