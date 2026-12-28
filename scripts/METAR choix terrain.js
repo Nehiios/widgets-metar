@@ -11,6 +11,7 @@
 //   2. le terrain le plus proche (1 METAR + 1 TAF)
 //   3. les terrains les plus proches (3 METAR + 3 TAF)
 // Source : aviationweather.gov (NOAA), aucune clé API nécessaire.
+// Terrain sans METAR : estimation par modèle météo, open-meteo.com (CC BY 4.0, gratuit pour un usage personnel).
 
 const REFRESH_MIN = 5   // iOS décide en dernier ressort (souvent 5 à 15 min)
 const LIST_N = 3        // nombre de stations dans la vue détaillée
@@ -304,12 +305,96 @@ async function exactIcao(kind, icao, userLoc) {
   return x
 }
 
+// ---------- Estimation pour un terrain sans METAR ----------
+// Prévision de modèles au point du terrain : Météo-France (AROME, puis ARPEGE) pour tout sauf la visibilité, que seul
+// le Met Office donne ici. Comparée à 1 000 METAR français (28/12/2026) : vent et température proches, plafond
+// approximatif, visibilité peu fiable. D'où l'absence de catégorie VFR / IFR.
+const EST_LEVELS = [1000, 950, 925, 900, 850, 800, 750, 700]
+async function getEstimate(icao, pos) {
+  const MF = "meteofrance_seamless", UK = "ukmo_global_deterministic_10km"
+  const vars = ["temperature_2m", "relative_humidity_2m", "dew_point_2m", "pressure_msl", "wind_speed_10m", "wind_direction_10m", "wind_gusts_10m",
+    "cloud_cover_low", "cloud_cover_mid", "visibility", ...EST_LEVELS.flatMap(l => [`relative_humidity_${l}hPa`, `geopotential_height_${l}hPa`])]
+  const req = new Request(`https://api.open-meteo.com/v1/forecast?latitude=${pos.latitude.toFixed(4)}&longitude=${pos.longitude.toFixed(4)}&hourly=${vars.join(",")}&models=${MF},${UK}&wind_speed_unit=kn&timeformat=unixtime&past_hours=1&forecast_hours=${CEIL_H + 2}`)
+  req.timeoutInterval = 12
+  const data = await req.loadJSON() // en cas de refus (trop de demandes) : { error, reason }
+  const h = data && data.hourly
+  if (!h || !Array.isArray(h.time)) throw new Error("Open-Meteo : réponse sans données")
+  // Avec deux modèles demandés, chaque valeur porte le nom du sien
+  const val = (name, i) => {
+    for (const k of [name + "_" + (name === "visibility" ? UK : MF), name]) if (h[k] && typeof h[k][i] === "number") return h[k][i]
+    return null
+  }
+  const now = Date.now() / 1000, i0 = h.time.reduce((a, t, i) => t <= now ? i : a, -1)
+  if (i0 < 0 || i0 + 1 >= h.time.length) throw new Error("Open-Meteo : heure actuelle absente")
+  const f = (now - h.time[i0]) / 3600
+  const mix = name => { // valeur à l'heure actuelle, entre les deux heures qui l'encadrent
+    const a = val(name, i0), b = val(name, i0 + 1)
+    return a === null || b === null ? (a === null ? b : a) : a + (b - a) * f
+  }
+  // Vent écrit comme dans un METAR : direction à 10° près, rafales seulement si elles dépassent le vent de 10 kt.
+  // La rafale d'une heure est le maximum de l'heure qui la précède.
+  const wind = (spd, dir, gust) => {
+    if (spd === null || dir === null) return { wdir: null, wspd: null, wgst: null }
+    const wspd = Math.round(spd), g = gust === null ? 0 : Math.round(gust)
+    return { wspd, wdir: wspd ? Math.round(dir / 10) * 10 % 360 || 360 : 0, wgst: g - wspd >= 10 ? g : null }
+  }
+  const uv = i => { const s = val("wind_speed_10m", i), d = val("wind_direction_10m", i); return s === null || d === null ? null : [s * Math.sin(d * Math.PI / 180), s * Math.cos(d * Math.PI / 180)] }
+  const a = uv(i0), b = uv(i0 + 1)
+  let cur = wind(null, null, null)
+  if (a && b) {
+    const u = a[0] + (b[0] - a[0]) * f, v = a[1] + (b[1] - a[1]) * f
+    cur = wind(Math.hypot(u, v), (Math.atan2(u, v) * 180 / Math.PI + 360) % 360, val("wind_gusts_10m", i0 + 1))
+  }
+  if (cur.wspd === null) throw new Error("Open-Meteo : vent absent")
+  const list = [{ t: now, w: cur }]
+  for (let i = i0 + 1; i < h.time.length && h.time[i] <= now + CEIL_H * 3600; i++) {
+    const w = wind(val("wind_speed_10m", i), val("wind_direction_10m", i), val("wind_gusts_10m", i))
+    if (w.wspd !== null) list.push({ t: h.time[i], w })
+  }
+  const terrain = (await getTerrains())[icao]
+  return {
+    icaoId: icao, name: terrain ? terrain.nom : "", lat: pos.latitude, lon: pos.longitude, obsTime: now, rawOb: "", ...cur,
+    temp: mix("temperature_2m"), dewp: mix("dew_point_2m"), altim: mix("pressure_msl"),
+    low: mix("cloud_cover_low"), mid: mix("cloud_cover_mid"), visM: mix("visibility"),
+    ceil: estCeiling(mix, data.elevation), _est: list, _rwys: await getRunways(icao),
+  }
+}
+// Plafond estimé en pieds au-dessus du sol : premier niveau presque saturé quand les nuages bas couvrent au moins la moitié
+// du ciel ; à défaut, base calculée avec l'écart température / point de rosée. null : pas de plafond bas ; undefined : inconnu.
+function estCeiling(get, elev) {
+  const low = get("cloud_cover_low")
+  if (low === null) return undefined
+  if (low < 50) return null
+  for (const l of EST_LEVELS) {
+    const z = get(`geopotential_height_${l}hPa`), rh = get(`relative_humidity_${l}hPa`)
+    if (z !== null && rh !== null && typeof elev === "number" && z > elev && rh >= 95) return (z - elev) * 3.28084
+  }
+  const t = get("temperature_2m"), d = get("dew_point_2m")
+  return t === null || d === null ? undefined : Math.max(0, t - d) * 400
+}
+const estCeilText = c => c === undefined ? "–" : c === null ? "Aucun bas" : `≈ ${c < 1000 ? Math.max(100, Math.round(c / 100) * 100) : Math.round(c / 500) * 500} ft`
+const estVisText = v => v === null ? "–" : v >= 9500 ? "≥ 10 km" : v < 1000 ? "< 1 km" : `≈ ${Math.round(v / 1000)} km`
+// Piste en service probable : la plus favorable au vent estimé. Sens incertain si un vent tourné de 20° en désigne un autre,
+// ou si le vent est trop faible pour décider. Rend { rwy, alt, weak }, ou null sans piste connue.
+function estRunway(m, w) {
+  const x = crosswind({ _rwys: m._rwys, ...w })
+  if (!x) return null
+  if (!x.rwy) return { rwy: null, alt: [], weak: true }
+  const alt = [-20, 20].map(d => crosswind({ _rwys: m._rwys, ...w, wdir: (w.wdir + d + 360) % 360 }).rwy)
+    .filter((n, i, l) => parseInt(n) !== parseInt(x.rwy) && l.indexOf(n) === i)
+  return { rwy: x.rwy, alt, weak: w.wspd < 5 }
+}
+function estRunwayText(r) {
+  if (!r.rwy) return "Piste en service : vent calme, au choix"
+  return `Piste en service estimée : ${r.rwy}${r.weak ? " (vent faible, autre sens possible)" : r.alt.length ? ` (ou ${r.alt.join(" / ")} si le vent tourne un peu)` : ""}`
+}
+
 // Données de la vue détaillée selon le choix { mode: "icao" | "one" | "many", icao }
 async function getViewData(choice) {
   const notes = []
   let loc = null
   try { loc = await getLocation() } catch (e) {}
-  let metars, tafs, h1, h2
+  let metars, tafs, h1, h2, estimating = null
   if (choice.mode === "icao") {
     const icao = choice.icao
     // Panne réseau : à ne pas confondre avec un terrain sans bulletin
@@ -340,6 +425,9 @@ async function getViewData(choice) {
       } else {
         const ref = { ...pos, icao }
         const n = noM && noT ? LIST_N : 1
+        if (noM) {
+          estimating = getEstimate(icao, pos).catch(e => { notes.push(`Estimation pour ${icao} indisponible (Open-Meteo). Réessaie plus tard.`); return null })
+        }
         if (noM) { metars = tagRelative(await nearest("metar", pos, n), ref); h1 = n > 1 ? `METAR autour de ${icao}` : "METAR le plus proche" }
         if (noT) { tafs = tagRelative(await nearest("taf", pos, n), ref); h2 = n > 1 ? `TAF autour de ${icao}` : "TAF le plus proche" }
         notes.push(noM && noT ? `${icao} n'a aucun METAR (24 h) ni TAF : stations les plus proches.`
@@ -355,8 +443,8 @@ async function getViewData(choice) {
     h2 = n === 1 ? "TAF le plus proche" : "TAF les plus proches"
   }
   await Promise.all(metars.map(async m => { m._rwys = await getRunways(m.icaoId) }))
-  await attachHistory(metars)
-  return { metars, tafs, stale: false, notes, h1, h2 }
+  const [est] = await Promise.all([estimating, attachHistory(metars)])
+  return { metars, tafs, est, stale: false, notes, h1, h2 }
 }
 
 // ---------- Décodage METAR ----------
@@ -1673,7 +1761,7 @@ function rwyTimeSVG(list, now, id, z) {
     <rect x="${L}" y="3" width="${f(X(now) - L)}" height="${yb - 3}" fill="var(--sub)" opacity=".13"/>${hatch}
     <line x1="${L}" x2="${W - R}" y1="${yb}" y2="${yb}" stroke="var(--line)" stroke-width="1"/>
     <polyline points="${path(past)}" fill="none" stroke="var(--fg)" stroke-width="1.5" stroke-linejoin="round"/>
-    <polyline points="${path(next)}" fill="none" stroke="var(--fg)" stroke-width="1.5" stroke-dasharray="3 3"/>${gusts}${ticks}</svg>`
+    <polyline points="${path(list[0].est ? list : next)}" fill="none" stroke="var(--fg)" stroke-width="1.5" stroke-dasharray="3 3"/>${gusts}${ticks}</svg>`
 }
 
 // Schéma de la carte, à toucher pour l'agrandir. tafs : pour trouver celui du même terrain
@@ -1686,9 +1774,9 @@ function rwyZoom(m, i, tafs) {
   const trendAt = (t, src) => trends.filter(x => t <= x.to && (t >= x.from || t === m.obsTime)).map(x => extra(x.type + src, x, x.from, x.to, t))
   const hist = (m._hist && m._hist.length ? m._hist : [{ t: m.obsTime, wdir: m.wdir, wspd: m.wspd, wgst: m.wgst, sec: windSector(m) }])
     .filter(h => h.t === m.obsTime || h.t >= now - HIST_H * 3600)
-  const list = hist.map(h => ({ t: h.t, w: h, sec: h.sec, extras: h.t === m.obsTime ? trendAt(h.t, "") : [] }))
+  const list = m._est ? m._est.map((o, k) => ({ ...o, est: true, n: k ? "Estimation à " : "Estimation actuelle, ", extras: [] })) : hist.map(h => ({ t: h.t, w: h, sec: h.sec, extras: h.t === m.obsTime ? trendAt(h.t, "") : [] }))
   // Après maintenant : le TAF du terrain, avec la tendance du dernier METAR tant qu'elle court
-  const taf = tafs.find(t => t.icaoId === m.icaoId), fc = taf ? tafPeriods(taf) : [], first = Math.floor(now / 600) * 600 + 600
+  const taf = m._est ? null : tafs.find(t => t.icaoId === m.icaoId), fc = taf ? tafPeriods(taf) : [], first = Math.floor(now / 600) * 600 + 600
   for (let t = first; t <= now + CEIL_H * 3600; t += 600) {
     const s = taf && tafStateAt(taf, fc, t)
     if (s && isWind(s.wind)) {
@@ -1717,10 +1805,25 @@ function rwyZoom(m, i, tafs) {
   const items = list.map(o => {
     const lines = o.extras.map(x => `<div>${esc(x.name)} ${esc(windText(x))} <small>${x.when}</small></div>`).join("")
     const strongest = o.extras.slice().sort((a, b) => windForce(b) - windForce(a))[0]
-    return { t: o.t, n: o.n, h: `<div class="rc"><b>${esc(windText(o.w))}</b><div class="rx">${lines}</div></div><div class="rs">${rwyBigSVG(m, o.w, strongest, isWind(o.w) && windNum(o.w.wdir) ? o.sec : null)}</div>${rwyTable(m, rows, o.w, o.top, room)}` }
+    return { t: o.t, n: o.n, h: `<div class="rc"><b>${esc(windText(o.w))}</b><div class="rx">${lines}</div>${m._est ? `<small class="er">${esc(estRunwayText(estRunway(m, o.w)))}</small>` : ""}</div><div class="rs">${rwyBigSVG(m, o.w, strongest, isWind(o.w) && windNum(o.w.wdir) ? o.sec : null)}</div>${rwyTable(m, rows, o.w, o.top, room)}` }
   })
   const slider = ZOOMS.map(z => `<template data-o="${z.id}">${rwyTimeSVG(list, now, m.icaoId, z)}</template>`).join("")
-  return `<div class="zoom rz" data-k="${key}" role="button" tabindex="0" aria-label="Agrandir le schéma des pistes">${small}${slider}</div>` + zoomData(key, "Pistes " + m.icaoId, "rwy", items)
+  return `<div class="zoom rz" data-k="${key}" role="button" tabindex="0" aria-label="Agrandir le schéma des pistes">${small}${slider}</div>` + zoomData(key, "Pistes " + m.icaoId + (m._est ? " (estimation)" : ""), "rwy", items)
+}
+
+// Carte d'un terrain sans METAR : estimation du modèle, sans catégorie de vol
+function estCard(m) {
+  const cell = (l, t) => `<div><i>${l}</i><b>${esc(t)}</b></div>`, num = v => v === null ? "–" : `${Math.round(v)}°`, pct = v => v === null ? "–" : Math.round(v / 10) * 10 + " %"
+  const rwy = estRunway(m, m), xw = rwy && rwy.rwy ? xwindText(m).replace(/^🛬 Piste \S+ · /, "") : "", fog = fogTag(m).replace(/^ · /, "")
+  return `<div class="card est">
+    <div class="h"><b>${esc(m.icaoId)}</b><span class="b" style="background:var(--rwy)">ESTIMATION</span><span class="age">${esc(aeroText(m))}</span></div>
+    <p class="s">${m.name ? esc(shortName(m)) + "<br>" : ""}Modèle météo à ${esc(obsTimeLocal(m))}. Ce n'est pas un METAR.</p>
+    <div class="top"><div class="g">
+      ${cell("Vent", windText(m))}${cell("Visibilité", estVisText(m.visM))}
+      ${cell("Plafond", estCeilText(m.ceil))}${cell("QNH", m.altim === null ? "–" : String(Math.floor(m.altim)))}
+    </div>${rwyZoom(m, "e", [])}</div>
+    <div class="dec">${rwy ? `<b>${esc(estRunwayText(rwy))}</b><br>` : ""}${xw ? esc(xw) + "<br>" : ""}${num(m.temp)} / point de rosée ${num(m.dewp)}${fog ? " &nbsp;" + fog : ""}<br>Nuages bas ${pct(m.low)} · moyens ${pct(m.mid)}</div>
+    <p class="s" style="margin-top:10px">Plafond approximatif, visibilité peu fiable : compare avec les METAR voisins. La piste est déduite du vent seul, sans les consignes du terrain.<br>Source : Open-Meteo (CC BY 4.0), modèles Météo-France et Met Office.</p></div>`
 }
 
 function buildHTML(d) {
@@ -1733,6 +1836,9 @@ function buildHTML(d) {
       ${friseHTML(t)}
       ${tafCharts(t, i)}
       <pre>${esc(tafLines(t))}</pre></div>`).join("") || `<p class="s">Aucun TAF disponible.</p>`
+
+  const est = d.est ? estCard(d.est) : ""
+  const hint = /class="zoom[ "]/.test(est + metarCards + tafCards) ? `<p class="hint">Touche un graphique ou le schéma des pistes pour l'agrandir.</p>` : ""
 
   const legend = ["VFR", "MVFR", "IFR", "LIFR"].map(c => `<span><i style="background:${HEX[c]}"></i>${c}</span>`).join("")
 
@@ -1823,6 +1929,7 @@ function buildHTML(d) {
     #zv.rv #zc{flex:none}#zv.rv #zc svg{height:auto;display:block;overflow:visible}
     .rc{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;align-content:flex-start;gap:2px 12px;min-height:var(--rc,0);box-sizing:border-box;padding:5px 14px 11px;border-radius:0 0 14px 14px;background:var(--card)}
     .rc>b{font-size:21px;font-weight:650;font-variant-numeric:tabular-nums}
+    .er{flex-basis:100%;font-size:13px;color:var(--sub)}
     .rx{color:var(--wind);font-size:13px;font-weight:650;line-height:1.45;margin-left:auto}.rx small{font-size:12px;font-weight:400}
     .rs{--card:var(--bg);flex:1 1 0;min-height:230px;margin:8px 0;display:flex}.rs svg{width:100%;height:100%}
     .rt{background:var(--card);border-radius:14px;padding:6px 8px 8px;font-variant-numeric:tabular-nums}
@@ -1843,7 +1950,8 @@ function buildHTML(d) {
     @media(orientation:landscape) and (max-height:600px){.rl{padding:1px 8px;line-height:1.15;font-size:13px}.rl b{font-size:16px}.rl small{line-height:1.1}.rl em{font-size:11px}.rt{padding:4px 8px 5px}}
   </style></head><body><div id="pw"><div id="pg">
   ${(d.notes || []).map(n => `<p class="stale">${esc(n)}</p>`).join("")}
-  <h2>${esc(d.h1)}</h2>${(metarCards + tafCards).includes('class="zoom"') ? `<p class="hint">Touche un graphique ou le schéma des pistes pour l'agrandir.</p>` : ""}<div class="cards">${metarCards}</div>
+  ${est ? `<h2>Estimation pour ${esc(d.est.icaoId)}</h2>${hint}<div class="cards">${est}</div>` : ""}
+  <h2>${esc(d.h1)}</h2>${est ? "" : hint}<div class="cards">${metarCards}</div>
   <h2>${esc(d.h2)}</h2>
   <div class="legend">${legend}<span>· liseré du haut = TEMPO / PROB</span><span>· teinte foncée = nuit</span></div>
   <div class="cards">${tafCards}</div>
