@@ -20,7 +20,10 @@ Dans l'app Raccourcis, onglet Automatisation : « Heure de la journée », 7h10,
 Le script envoie une notification ; la toucher ouvre le bulletin complet.
 
 - **NOTAM** : [SOFIA-Briefing](https://sofia-briefing.aviation-civile.gouv.fr/) (DGAC / SIA), NOTAM des terrains seulement.
-- **TEMSI** : lien vers la carte de Météo-France. Elle n'est pas recopiée, ses conditions d'utilisation ne le permettent pas.
+- **TEMSI et WINTEM** : liens vers les cartes de Météo-France. Elles ne sont pas recopiées, leurs conditions d'utilisation ne le permettent pas.
+- **Meilleur créneau** : calculé avec le TAF et les pistes, entre maintenant et la fin du jour aéronautique, en gardant le cas le plus défavorable (TEMPO et PROB compris). Il ne tient compte ni des NOTAM, ni des SIGMET, ni de limites personnelles.
+- **SIGMET** : NOAA, zones à moins de 150 km.
+- **Vent et température en altitude** : prévision de modèle, [Open-Meteo](https://open-meteo.com/) (CC BY 4.0, gratuit pour un usage personnel).
 
 Ce bulletin ne remplace pas le dossier météo et NOTAM officiel avant un vol.
 

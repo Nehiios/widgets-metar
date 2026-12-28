@@ -3,13 +3,14 @@
 // icon-color: orange; icon-glyph: sun;
 //
 // Bulletin météo aéronautique du matin : les 3 terrains les plus proches, le premier en détail,
-// avec les NOTAM et le lien vers la carte TEMSI.
+// avec le meilleur créneau de vol, le vent en altitude, les SIGMET, les NOTAM et les liens vers les cartes TEMSI et WINTEM.
 //
 // Lancé par une automatisation de l'app Raccourcis (« Exécuter le script », 7h10) : envoie une notification.
 // Lancé depuis Scriptable, ou en touchant la notification : affiche le bulletin complet, avec les données du moment.
 //
-// Sources, sans clé ni compte : aviationweather.gov (NOAA) pour les METAR et TAF,
-// SOFIA-Briefing (DGAC / SIA) pour les NOTAM et le lien de la TEMSI (carte de Météo-France).
+// Sources, sans clé ni compte : aviationweather.gov (NOAA) pour les METAR, TAF et SIGMET,
+// Open-Meteo (CC BY 4.0, usage personnel) pour le vent et la température en altitude,
+// SOFIA-Briefing (DGAC / SIA) pour les NOTAM et les liens des cartes de Météo-France.
 
 const LIST_N = 3        // nombre de terrains du bulletin
 const FRISE_H = 12      // nombre d'heures de la frise TAF et de la tendance
@@ -1247,11 +1248,194 @@ function notamDates(n) {
 }
 
 // Cartes TEMSI France disponibles : [{ h: "09 UTC", link }]. Le lien, donné par SOFIA, ouvre la carte chez Météo-France.
-// La carte n'est pas recopiée dans le bulletin : les conditions d'AEROWEB l'interdisent.
-async function getTemsi() {
-  const d = await sofia([[":operation", "postTemsi"], ["zone", "FRANCE"]])
-  return (d.zones || []).flatMap(z => z.temsi || []).filter(t => String(t.link).startsWith("/"))
+// Même chose pour les WINTEM (vent et température du FL020 au FL100).
+// Les cartes ne sont pas recopiées dans le bulletin : les conditions d'AEROWEB l'interdisent.
+async function getCharts(kind) {
+  const d = await sofia([[":operation", kind === "temsi" ? "postTemsi" : "postWintem"], ["zone", "FRANCE"], ...(kind === "wintem" ? [["level", "100"]] : [])])
+  return (d.zones || []).flatMap(z => z[kind] || []).filter(t => String(t.link).startsWith("/"))
     .map(t => ({ h: t.deadline || "", date: t.date || "", link: METEO_FRANCE + t.link }))
+}
+
+// ---------- Vent et température en altitude (Open-Meteo) ----------
+// Prévision de modèle, lue par niveau de pression puis ramenée aux altitudes voulues. Demandée pour le terrain, jamais pour ta position.
+const ALTS = [2000, 5000, 10000]                                      // ft au-dessus de la mer
+const LEVELS = [1000, 950, 925, 900, 850, 800, 750, 700, 650, 600]    // hPa, jusqu'à environ 14 000 ft
+async function getAloft(m) {
+  const vars = LEVELS.flatMap(l => ["temperature", "wind_speed", "wind_direction", "geopotential_height"].map(v => `${v}_${l}hPa`))
+  const req = new Request(`https://api.open-meteo.com/v1/forecast?latitude=${m.lat.toFixed(2)}&longitude=${m.lon.toFixed(2)}&hourly=${vars.join(",")}&wind_speed_unit=kn&timeformat=unixtime&forecast_hours=${FRISE_H + 1}`)
+  req.timeoutInterval = 15
+  const h = (await req.loadJSON()).hourly // en cas de refus (trop de demandes) : { error, reason }
+  if (!h || !Array.isArray(h.time)) throw new Error("Open-Meteo : réponse sans données")
+  const rad = Math.PI / 180, ground = typeof m.elev === "number" ? m.elev : 0
+  const hours = h.time.map((t, i) => {
+    const pts = LEVELS.map(l => ({ z: h[`geopotential_height_${l}hPa`][i], t: h[`temperature_${l}hPa`][i], s: h[`wind_speed_${l}hPa`][i], d: h[`wind_direction_${l}hPa`][i] }))
+      .filter(p => [p.z, p.t, p.s, p.d].every(windNum) && p.z >= ground).sort((a, b) => a.z - b.z) // sous le sol, le modèle invente
+    const at = ft => {
+      const z = ft / 3.28084, k = pts.findIndex(p => p.z >= z)
+      if (k < 1 || z < ground + 150) return null
+      const a = pts[k - 1], b = pts[k], f = (z - a.z) / (b.z - a.z), mix = (p, q) => p + (q - p) * f
+      const u = mix(a.s * Math.sin(a.d * rad), b.s * Math.sin(b.d * rad)), v = mix(a.s * Math.cos(a.d * rad), b.s * Math.cos(b.d * rad))
+      return { dir: (Math.round(Math.atan2(u, v) / rad / 10) * 10 + 360) % 360 || 360, spd: Math.round(Math.hypot(u, v)), temp: Math.round(mix(a.t, b.t)) }
+    }
+    // Passages de 0 °C, du bas vers le haut : plusieurs en cas d'inversion
+    const zero = []
+    for (let k = 1; k < pts.length; k++) if ((pts[k - 1].t > 0) !== (pts[k].t > 0))
+      zero.push(Math.round((pts[k - 1].z + (pts[k].z - pts[k - 1].z) * pts[k - 1].t / (pts[k - 1].t - pts[k].t)) * 3.28084 / 100) * 100)
+    return pts.length < 2 ? null : { t, alts: ALTS.map(at), zero, frost: pts[0].t <= 0, top: Math.floor(pts[pts.length - 1].z * 3.28084 / 1000) * 1000 }
+  }).filter(Boolean)
+  if (!hours.length) throw new Error("Open-Meteo : aucune valeur")
+  return hours
+}
+const ft = n => String(n).replace(/\B(?=(\d{3})+$)/g, " ") + " ft"
+function zeroText(h) {
+  if (!h.zero.length) return h.frost ? "gel à tous les niveaux" : `au-dessus de ${ft(h.top)}`
+  return (h.frost ? "gel dès le sol, puis " : "") + h.zero.map(ft).join(" et ")
+}
+function aloftCard(d) {
+  const m = d.metars[0], now = Date.now() / 1000
+  const all = (d.aloft || []).filter(h => h.t > now - 1800), hours = [0, 4, 8].map(i => all[i]).filter(Boolean)
+  if (!hours.length) return `<div class="card"><p class="l wn">Vent en altitude non reçu. Regarde la carte WINTEM ci-dessous.</p></div>`
+  const cell = x => x ? `<b>${x.spd < 1 ? "Calme" : `${String(x.dir).padStart(3, "0")}° ${x.spd} kt`}</b><i>${x.temp > 0 ? "+" : ""}${x.temp}°</i>` : "<i>trop près du sol</i>"
+  return `<div class="card"><table class="wa"><tr><th></th>${hours.map(h => `<th>${hLoc(h.t * 1000)}</th>`).join("")}</tr>
+    ${ALTS.map((a, i) => `<tr><th>${ft(a)}</th>${hours.map(h => `<td>${cell(h.alts[i])}</td>`).join("")}</tr>`).reverse().join("")}
+    <tr><th>0 °C</th>${hours.map(h => `<td class="z">${zeroText(h)}</td>`).join("")}</tr></table>
+    <p class="s">Au-dessus de ${esc(m.icaoId)}, altitudes au-dessus de la mer, heures locales. Prévision de modèle : <a href="https://open-meteo.com/">Open-Meteo</a>.</p></div>`
+}
+
+// ---------- SIGMET ----------
+const SIG_KM = 150 // distance maximale de la zone à ta position
+const SIG = { TS: "orages", TURB: "turbulence", ICE: "givrage", MTW: "ondes de relief", VA: "cendres volcaniques", TC: "cyclone tropical", DS: "tempête de poussière", SS: "tempête de sable", CONV: "orages" }
+const SIG_Q = { SEV: "forte", EMBD: "noyés dans la masse", FRQ: "fréquents", OBSC: "obscurcis", SQL: "en ligne de grains", HVY: "forte" }
+function sigName(s) {
+  const n = SIG[s.hazard] || s.hazard || "phénomène non précisé", q = SIG_Q[s.qualifier]
+  if (!q) return n
+  return n + " " + (q !== "forte" ? q : { ICE: "fort", MTW: "fortes" }[s.hazard] || q)
+}
+// Distance en km d'un point à une zone (0 à l'intérieur), sur un plan local
+function zoneKm(loc, ring) {
+  const kx = 111.2 * Math.cos(loc.latitude * Math.PI / 180), p = ring.map(c => [(c.lon - loc.longitude) * kx, (c.lat - loc.latitude) * 111.2])
+  let inside = false, best = Infinity
+  for (let i = 0, j = p.length - 1; i < p.length; j = i++) {
+    const [ax, ay] = p[j], [bx, by] = p[i], dx = bx - ax, dy = by - ay
+    if ((ay > 0) !== (by > 0) && 0 < ax + dx * -ay / dy) inside = !inside
+    const k = Math.max(0, Math.min(1, -(ax * dx + ay * dy) / (dx * dx + dy * dy || 1)))
+    best = Math.min(best, Math.hypot(ax + k * dx, ay + k * dy))
+  }
+  return inside ? 0 : best
+}
+async function getSigmets(loc) {
+  const req = new Request("https://aviationweather.gov/api/data/sigmet?format=json")
+  req.timeoutInterval = 20
+  const body = await req.loadString()
+  if (req.response && req.response.statusCode >= 400) throw new Error("HTTP " + req.response.statusCode)
+  const list = body && body.trim() ? JSON.parse(body) : [] // 204 : aucun SIGMET
+  if (!Array.isArray(list)) throw new Error("Réponse NOAA illisible")
+  const seen = new Set(), out = []
+  for (const s of list) {
+    const raw = String(s.rawSigmet || ""), key = `${s.firId} ${s.seriesId} ${s.validTimeFrom} ${s.hazard}`
+    if (!(s.validTimeTo * 1000 > Date.now()) || /\bCNL SIGMET\b/.test(raw) || seen.has(key)) continue
+    const c = Array.isArray(s.coords) ? s.coords : [], rings = (Array.isArray(c[0]) ? c : [c]).filter(r => r.length)
+    const km = rings.length ? Math.min(...rings.map(r => zoneKm(loc, r))) : null
+    // Zone non décodée : gardée si elle concerne la France, sans distance
+    if (km === null ? !/^LF/.test(s.firId || "") : km > SIG_KM) continue
+    seen.add(key)
+    out.push({ hazard: s.hazard, qualifier: s.qualifier, id: s.seriesId || "", fir: s.firId || "", from: s.validTimeFrom, to: s.validTimeTo, base: s.base, top: s.top, km, raw: raw.replace(/^W\S+ \S+ \d{6}\s*/, "").replace(/\s+/g, " ") })
+  }
+  return out.sort((a, b) => (a.km === null) - (b.km === null) || a.km - b.km)
+}
+function sigLevels(s) {
+  const f = v => v === 0 ? "sol" : v >= 5000 ? "FL" + String(Math.round(v / 100)).padStart(3, "0") : ft(v)
+  if (windNum(s.base) && windNum(s.top)) return s.base === s.top ? f(s.top) : `${s.base === 0 ? "du sol" : "de " + f(s.base)} à ${f(s.top)}`
+  return windNum(s.top) ? `sommet ${f(s.top)}` : windNum(s.base) ? `à partir de ${f(s.base)}` : "niveaux non précisés"
+}
+const sigWhere = s => s.km === null ? "zone à lire dans le texte" : s.km < 1 ? "tu es dans la zone" : `à ${Math.round(s.km)} km`
+const sigWhen = s => `${s.from * 1000 > Date.now() ? `de ${dayHour(s.from * 1000)} à` : "jusqu'à"} ${dayHour(s.to * 1000)}`
+function sigmetCard(d) {
+  if (!d.sigmets) return `<div class="card"><p class="l wn">SIGMET non reçus : ne pas en conclure qu'il n'y en a pas.</p></div>`
+  if (!d.sigmets.length) return `<div class="card"><p class="l">Aucun SIGMET en vigueur ou annoncé à moins de ${SIG_KM} km.</p></div>`
+  return `<div class="card">${d.sigmets.map(s => `<div class="nm"><p class="nh"><b>${esc(cap1(sigName(s)))}</b><span class="tg">${esc(sigWhere(s))}</span></p>
+    <p class="nd">${esc(sigLevels(s))} · ${esc(sigWhen(s))} · ${esc(s.fir)} ${esc(s.id)}</p><pre>${esc(s.raw)}</pre></div>`).join("")}</div>`
+}
+
+// ---------- Meilleur créneau de vol ----------
+// Entre maintenant et la fin du jour aéronautique (celui de demain s'il est fini), dans la limite du TAF.
+// Chaque demi-heure est jugée sur le cas le plus défavorable : TEMPO, PROB et BECMG compris.
+const STEP = 1800, BADWX = /TS|FZ|(^|[^Z])FG|SQ|GR|GS/
+function flightDay(m) {
+  const now = Date.now() / 1000, span = t => { const s = sunTimes(new Date(t * 1000), m.lat, m.lon); return s && [s.rise.getTime() / 1000 - 1800, s.set.getTime() / 1000 + 1800] }
+  const a = span(now)
+  if (!a) return null
+  if (now < a[1] - STEP) return { from: Math.max(a[0], now), to: a[1], tomorrow: false }
+  const b = span(now + 86400)
+  return b && { from: b[0], to: b[1], tomorrow: true }
+}
+function bestSlot(m) {
+  const t = m._taf, day = flightDay(m)
+  if (!t || !day) return null
+  const steps = []
+  for (let a = Math.ceil(day.from / STEP) * STEP; a + STEP <= day.to; a += STEP) {
+    const s = tafStateAt(t, t.fcsts, a + STEP / 2)
+    if (!s || stateCat(s.st) === "?") continue
+    const cat = [stateCat(s.st), ...s.extra.map(e => e.cat)].reduce((p, q) => CAT_RANK[q] > CAT_RANK[p] ? q : p)
+    // Période en cours, et celle d'avant tant que la transition d'un BECMG n'est pas finie
+    const main = t.fcsts.filter(f => !f.probability && !["TEMPO", "PROB"].includes(f.fcstChange) && f.timeFrom <= a + STEP), last = main[main.length - 1]
+    const groups = [...main.slice(last && last.fcstChange === "BECMG" && becEnd(last) > a ? -2 : -1), ...s.extra.map(e => e.f)]
+    const bad = groups.some(f => BADWX.test(f.wxString || "") || (f.clouds || []).some(c => ["CB", "TCU"].includes(c.type)))
+    const winds = [s.wind, ...s.extra.map(e => e.f)].filter(isWind)
+    // Travers sur la piste la plus favorable, rafales comprises ; vent variable : toute sa force peut être de travers
+    const cross = t._other || !(m._rwys || []).length || !winds.length ? null : Math.max(...winds.map(w => {
+      const x = crosswind({ _rwys: m._rwys, ...w })
+      return x.calm ? 0 : x.vrb ? Math.max(w.wspd, w.wgst || 0) : Math.max(Math.abs(x.cross), x.gcross || 0)
+    }))
+    steps.push({ a, cat, bad, wind: winds.length ? Math.max(...winds.map(windForce)) : null, cross })
+  }
+  if (!steps.length) return { none: true, day }
+  const top = l => l.length && l.every(v => v !== null) ? Math.round(Math.max(...l)) : null
+  const runs = ok => {
+    const out = []
+    for (const s of steps) {
+      if (!ok(s)) continue
+      const r = out[out.length - 1]
+      if (r && r[r.length - 1].a + STEP === s.a) r.push(s); else out.push([s])
+    }
+    return out.sort((p, q) => q.length - p.length || top(p.map(s => s.wind)) - top(q.map(s => s.wind)))
+  }
+  for (const cat of ["VFR", "MVFR"]) {
+    const r = runs(s => !s.bad && CAT_RANK[s.cat] <= CAT_RANK[cat])[0]
+    if (!r || r.length < 2) continue // moins d'une heure : pas un créneau
+    const slot = { cat, day, from: r[0].a, to: r[r.length - 1].a + STEP, wind: top(r.map(s => s.wind)), cross: top(r.map(s => s.cross)) }
+    // Long créneau où le vent change nettement : les 2 h les plus calmes
+    if (r.length > 6 && slot.wind !== null) {
+      const parts = r.slice(0, -3).map((_, i) => r.slice(i, i + 4)).map(p => ({ from: p[0].a, to: p[3].a + STEP, wind: top(p.map(s => s.wind)) }))
+      const calm = parts.reduce((p, q) => q.wind < p.wind ? q : p)
+      if (slot.wind - calm.wind >= 5) slot.calm = calm
+    }
+    const last = steps[steps.length - 1].a + STEP
+    if (last < day.to - STEP) slot.limit = last // le TAF s'arrête avant la fin du jour
+    return slot
+  }
+  return { day, cat: null, until: steps[steps.length - 1].a + STEP }
+}
+function slotText(m, short) {
+  const s = bestSlot(m)
+  if (!s) return ""
+  const when = s.day.tomorrow ? "demain, " : "", h = t => hLoc(t * 1000)
+  if (s.none) return short ? "" : `${when}le TAF ne couvre pas les heures de jour`
+  if (!s.cat) return `${when}aucun créneau VFR ni MVFR prévu${s.until < s.day.to - STEP ? ` jusqu'à ${h(s.until)}` : ""}`
+  const wind = s.cross !== null ? `travers max ${s.cross} kt` : s.wind !== null ? `vent max ${s.wind} kt` : ""
+  const base = `${when}${s.cat} de ${h(s.from)} à ${h(s.to)}${wind ? `, ${wind}` : ""}`
+  if (short) return base + (s.calm ? `, plus calme de ${h(s.calm.from)} à ${h(s.calm.to)}` : "")
+  return base + (s.cross !== null ? `, vent max ${s.wind} kt` : "")
+    + (s.calm ? `. Le plus calme : de ${h(s.calm.from)} à ${h(s.calm.to)} (${s.calm.wind} kt)` : "")
+    + (s.limit ? `. Le TAF s'arrête à ${h(s.limit)}` : "")
+}
+// Réserves à lire avec le créneau
+function slotNotes(d) {
+  const m = d.metars[0], s = bestSlot(m), cat = flightCat(m), out = []
+  if (!s || !s.cat) return out
+  if (s.from * 1000 - Date.now() < 3600000 && CAT_RANK[cat] > CAT_RANK[s.cat]) out.push(`Le METAR est encore ${cat} : attends qu'il s'améliore.`)
+  if (((d.notams && d.notams[m.icaoId]) || []).some(closedAd)) out.push("Travers calculé sans tenir compte du NOTAM de fermeture.")
+  return out
 }
 
 // ---------- Données du bulletin ----------
@@ -1294,10 +1478,13 @@ async function getData() {
     const places = [{ id: ids[0], name: adName(shortName(metars[0])), km: metars[0]._d }]
     if (ad && ad.id !== ids[0] && ad.km < metars[0]._d) places.unshift(ad)
 
-    const [tafs, notams, temsi] = await Promise.all([
+    const [tafs, notams, temsi, wintem, aloft, sigmets] = await Promise.all([
       loadJSON(`https://aviationweather.gov/api/data/taf?ids=${ids.join(",")}&format=json`).catch(() => null),
       getNotams(places.map(p => p.id)).catch(() => null),
-      getTemsi().catch(() => null),
+      getCharts("temsi").catch(() => null),
+      getCharts("wintem").catch(() => null),
+      getAloft(metars[0]).catch(() => null),
+      getSigmets(loc).catch(() => null),
       ...metars.map(async m => { m._rwys = await getRunways(m.icaoId) }),
       config.runsInApp ? attachHistory(metars) : null // relevés passés, pour le curseur des pistes agrandies
     ])
@@ -1308,7 +1495,7 @@ async function getData() {
     // Terrain sans TAF : celui du terrain le plus proche qui en a un
     const near = nearTafs[0]
     if (!metars[0]._taf && near) metars[0]._taf = cleanTaf({ ...near, _other: near.icaoId !== ids[0] })
-    const data = { metars, places, notams, temsi, old, ts: Date.now() }
+    const data = { metars, places, notams, temsi, wintem, aloft, sigmets, old, ts: Date.now() }
     try { fm.writeString(CACHE, JSON.stringify(data)) } catch (e) {}
     return { ...data, stale: false }
   } catch (e) {
@@ -1372,6 +1559,7 @@ function alerts(d) {
   const wx = wxNames(obsWx(m))
   if (/\b(FEW|SCT|BKN|OVC|\/{6})\d{0,3}(CB|TCU)\b/.test(obsPart(m))) wx.push("CB ou TCU")
   if (wx.length) add(`En ce moment : ${wx.join(", ")}`)
+  for (const s of d.sigmets || []) if (s.km !== null && s.km < 50) add(`SIGMET ${sigName(s)} : ${sigWhere(s)}, ${sigLevels(s)}, ${sigWhen(s)}`, `SIGMET ${sigName(s)}`)
   const c = ceilingFt(m)
   if (c !== null && c < 1000) add(`Plafond bas : ${c} ft`)
   if (typeof m.temp === "number" && typeof m.dewp === "number" && m.temp - m.dewp <= 2) add(`Risque de brouillard : écart de ${Math.round(m.temp - m.dewp)}° avec le point de rosée`, "Risque de brouillard")
@@ -1413,6 +1601,8 @@ async function notify(d) {
     const c = ceilingFt(m), age = ageMin(m)
     const lines = [`Vent ${windText(m)} · ${visText(m)} · ${c === null && noCloudData(m) ? "plafond non mesuré" : ceilText(m)}`]
     if (m._taf) { const o = outlook(m._taf).join(". "); if (o) lines.push((m._taf._other ? `TAF ${m._taf.icaoId} : ` : "") + o) }
+    const slot = slotText(m, true)
+    if (slot) lines.push("🛩 " + cap1(slot))
     const a = alerts(d).slice(0, 2)
     if (a.length) lines.push("⚠️ " + cap1(a.map(x => x.k).join(" · ")))
     lines.push([...d.metars.slice(1).map(x => `${x.icaoId} ${flightCat(x)}`), `NOTAM ${d.places.map(p => `${p.id} ${notamCount(d, p.id)}`).join(", ")}`].join(" · "))
@@ -1440,6 +1630,8 @@ function summaryCard(d) {
       const xw = !t._other && p.w.wdir !== "VRB" ? xwindText({ ...m, wdir: p.w.wdir, wspd: p.w.wspd, wgst: p.w.wgst }) : null
       lines.push(`<b>Vent le plus fort prévu :</b> ${esc(windText(p.w))}${p.name ? ` (${p.name})` : ""} vers ${hLoc(p.from)}${xw ? `, ${esc(xw.replace("🛬 Piste", "piste"))}` : ""}.`)
     }
+    const slot = slotText(m)
+    if (slot) lines.unshift(`<b>Meilleur créneau :</b> ${esc(slot)}.${slotNotes(d).map(n => ` <span class="wn">${esc(n)}</span>`).join("")}`)
   } else lines.push("Aucun TAF à proximité : pas de tendance pour la journée.")
   const s = sunTimes(new Date(), m.lat, m.lon)
   if (s) lines.push(`<b>Jour aéronautique :</b> de ${hLoc(s.rise.getTime() - 1800000)} à ${hLoc(s.set.getTime() + 1800000)}.`)
@@ -1455,6 +1647,13 @@ function notamCard(p, list) {
   const item = n => { const tag = notamTag(n); return `<div class="nm${closedAd(n) ? " cl" : ""}"><p class="nh"><b>${esc(n.ref)}</b>${tag ? `<span class="tg">${tag}</span>` : ""}</p><p class="nd">${notamDates(n)}${n.sched ? `<br>Horaires : ${esc(n.sched)}` : ""}</p><p class="nt2">${esc(unwrap(n.text))}</p></div>` }
   const top = list.slice(0, 5), rest = list.slice(5)
   return `<div class="card">${head(`${list.length} NOTAM`)}${top.map(item).join("")}${rest.length ? `<details><summary>Voir les ${rest.length} autres</summary>${rest.map(item).join("")}</details>` : ""}</div>`
+}
+
+function chartCard(list, kind, name, about) {
+  const z = t => esc(t.h.replace("UTC", "Z").replace(" ", ""))
+  return `<div class="card"><p class="ct"><b>${name}</b></p>${list && list.length
+    ? `<div class="bts">${list.map((t, i) => `<a class="bt" href="metar-carte://${kind}/${i}" aria-label="Ouvrir la ${name} de ${z(t)}">${list.length > 1 ? z(t) : `Ouvrir la carte de ${z(t)}`}</a>`).join("")}</div><p class="s">${about}</p>`
+    : `<p class="l wn">Carte non reçue. <a href="https://sofia-briefing.aviation-civile.gouv.fr/sofia/pages/meteosearch${kind}.html">La chercher sur SOFIA-Briefing</a></p>`}</div>`
 }
 
 function buildHTML(d) {
@@ -1473,13 +1672,15 @@ function buildHTML(d) {
   <div class="legend">${legend}<span>· liseré du haut = TEMPO / PROB</span></div>
   <p class="hint">Touche un graphique ou le schéma des pistes pour l'agrandir.</p>
   ${card(d.metars[0], 0)}
+  <h2>Vent et température en altitude</h2>
+  ${aloftCard(d)}
+  <h2>SIGMET à moins de ${SIG_KM} km</h2>
+  ${sigmetCard(d)}
   <h2>NOTAM des prochaines 24 h</h2>
   <div class="cards">${d.places.map(p => notamCard(p, d.notams && d.notams[p.id])).join("")}</div>
   <p class="s nb">Heures en UTC. NOTAM des terrains seulement : ni zones, ni itinéraire. <a href="https://sofia-briefing.aviation-civile.gouv.fr/">SOFIA-Briefing</a></p>
-  <h2>TEMSI France</h2>
-  <div class="card">${d.temsi && d.temsi.length
-    ? d.temsi.map((t, i) => `<a class="bt" href="metar-temsi://${i}">Ouvrir la carte de ${esc(t.h.replace("UTC", "Z").replace(" ", ""))}</a>`).join("") + `<p class="s">Carte de Météo-France, du sol au FL150.</p>`
-    : `<p class="l wn">Carte non reçue. <a href="https://sofia-briefing.aviation-civile.gouv.fr/sofia/pages/meteosearchtemsi.html">La chercher sur SOFIA-Briefing</a></p>`}</div>
+  <h2>Cartes de Météo-France</h2>
+  <div class="cards">${chartCard(d.temsi, "temsi", "TEMSI", "Temps significatif, du sol au FL150.")}${chartCard(d.wintem, "wintem", "WINTEM", "Vent et température, du FL020 au FL100.")}</div>
   ${d.metars.length > 1 ? `<h2>Autres terrains proches</h2><div class="cards">${d.metars.slice(1).map((m, i) => card(m, i + 1)).join("")}</div>` : ""}`
 
   return `<!DOCTYPE html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -1530,6 +1731,14 @@ function buildHTML(d) {
     .nd{margin:3px 0 0;font-size:12px;color:var(--sub);line-height:1.4}
     .nt2{margin:6px 0 0;font-size:13px;line-height:1.45;white-space:pre-line;overflow-wrap:anywhere}
     summary{margin-top:12px;color:var(--act);font-size:15px;padding:8px 0}
+    .ct{margin:0 0 10px;font-size:18px}
+    .bts{display:flex;gap:8px}.bts .bt{flex:1}
+    .wa{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+    .wa th{font-size:13px;font-weight:400;color:var(--sub);text-align:left;white-space:nowrap;padding:4px 8px 4px 0}
+    .wa td{padding:6px 8px 6px 0;vertical-align:top}.wa tr+tr>*{border-top:1px solid var(--line)}
+    .wa b{display:block;font-size:15px;font-weight:650;white-space:nowrap}.wa i{font-style:normal;font-size:13px;color:var(--sub)}
+    .wa .z{font-size:13px;line-height:1.35}
+    .card>.nm:first-child{margin-top:0;padding-top:0;border-top:0}
     .bt{display:block;text-align:center;text-decoration:none;font-weight:650;padding:12px;border-radius:10px;margin-bottom:8px;background:color-mix(in srgb,var(--act) 14%,transparent)}
     @media(min-width:760px){.cards{grid-template-columns:1fr 1fr;align-items:start}.card:only-child{grid-column:1/-1}}
     .zoom{cursor:pointer;-webkit-tap-highlight-color:transparent}
@@ -1597,7 +1806,7 @@ function buildHTML(d) {
   <h1>Bulletin météo</h1><p class="day">${esc(cap1(df.string(new Date(d.ts || Date.now()))))}</p>
   ${warn.map(w => `<p class="stale">${esc(cap1(w))}</p>`).join("")}
   ${main}
-  <p class="s nb" style="margin-top:24px">Aide à la préparation : ne remplace pas le dossier météo et NOTAM officiel avant un vol. Sources : NOAA (METAR, TAF), SOFIA-Briefing, DGAC / SIA (NOTAM), Météo-France (TEMSI).</p>
+  <p class="s nb" style="margin-top:24px">Aide à la préparation : ne remplace pas le dossier météo et NOTAM officiel avant un vol. Sources : NOAA (METAR, TAF, SIGMET), Open-Meteo, CC BY 4.0 (altitude), SOFIA-Briefing, DGAC / SIA (NOTAM), Météo-France (cartes).</p>
   </div></div>
   <script>
     // Texte des graphiques : même taille à l'écran sur iPhone et iPad
@@ -1864,13 +2073,13 @@ function buildHTML(d) {
   </body></html>`
 }
 
-// Les liens s'ouvrent dans Safari. Celui de la TEMSI est redemandé au moment du toucher, car il change à chaque demande.
+// Les liens s'ouvrent dans Safari. Celui d'une carte est redemandé au moment du toucher, car il change à chaque demande.
 function attachLinks(wv, d) {
   wv.shouldAllowRequest = req => {
-    const url = String(req.url), k = /^metar-temsi:\/\/(\d+)/.exec(url)
+    const url = String(req.url), k = /^metar-carte:\/\/(temsi|wintem)\/(\d+)/.exec(url)
     if (k) {
-      const old = d.temsi[Number(k[1])]
-      getTemsi().then(l => l.find(t => t.date === old.date) || l[0] || old, () => old).then(t => Safari.open(t.link))
+      const old = d[k[1]][Number(k[2])]
+      getCharts(k[1]).then(l => l.find(t => t.date === old.date) || old, () => old).then(t => Safari.open(t.link))
       return false
     }
     if (/^https:/.test(url)) { Safari.open(url); return false }
