@@ -306,24 +306,19 @@ async function exactIcao(kind, icao, userLoc) {
 }
 
 // ---------- Estimation pour un terrain sans METAR ----------
-// Prévision de modèles au point du terrain : Météo-France (AROME, puis ARPEGE) pour tout sauf la visibilité, que seul
-// le Met Office donne ici. Comparée à 1 000 METAR français (28/12/2026) : vent et température proches, plafond
-// approximatif, visibilité peu fiable. D'où l'absence de catégorie VFR / IFR.
+// Prévision des modèles de Météo-France (AROME, puis ARPEGE) au point du terrain. Ils ne publient pas de visibilité :
+// elle est déduite de l'humidité au sol. Comparée à 1 000 METAR français (28/12/2026) : vent et température proches,
+// plafond approximatif, visibilité peu fiable. D'où l'absence de catégorie VFR / IFR.
 const EST_LEVELS = [1000, 950, 925, 900, 850, 800, 750, 700]
 async function getEstimate(icao, pos) {
-  const MF = "meteofrance_seamless", UK = "ukmo_global_deterministic_10km"
   const vars = ["temperature_2m", "relative_humidity_2m", "dew_point_2m", "pressure_msl", "wind_speed_10m", "wind_direction_10m", "wind_gusts_10m",
-    "cloud_cover_low", "cloud_cover_mid", "visibility", ...EST_LEVELS.flatMap(l => [`relative_humidity_${l}hPa`, `geopotential_height_${l}hPa`])]
-  const req = new Request(`https://api.open-meteo.com/v1/forecast?latitude=${pos.latitude.toFixed(4)}&longitude=${pos.longitude.toFixed(4)}&hourly=${vars.join(",")}&models=${MF},${UK}&wind_speed_unit=kn&timeformat=unixtime&past_hours=1&forecast_hours=${CEIL_H + 2}`)
+    "cloud_cover_low", "cloud_cover_mid", ...EST_LEVELS.flatMap(l => [`relative_humidity_${l}hPa`, `geopotential_height_${l}hPa`])]
+  const req = new Request(`https://api.open-meteo.com/v1/forecast?latitude=${pos.latitude.toFixed(4)}&longitude=${pos.longitude.toFixed(4)}&hourly=${vars.join(",")}&models=meteofrance_seamless&wind_speed_unit=kn&timeformat=unixtime&past_hours=1&forecast_hours=${CEIL_H + 2}`)
   req.timeoutInterval = 12
   const data = await req.loadJSON() // en cas de refus (trop de demandes) : { error, reason }
   const h = data && data.hourly
   if (!h || !Array.isArray(h.time)) throw new Error("Open-Meteo : réponse sans données")
-  // Avec deux modèles demandés, chaque valeur porte le nom du sien
-  const val = (name, i) => {
-    for (const k of [name + "_" + (name === "visibility" ? UK : MF), name]) if (h[k] && typeof h[k][i] === "number") return h[k][i]
-    return null
-  }
+  const val = (name, i) => h[name] && typeof h[name][i] === "number" ? h[name][i] : null
   const now = Date.now() / 1000, i0 = h.time.reduce((a, t, i) => t <= now ? i : a, -1)
   if (i0 < 0 || i0 + 1 >= h.time.length) throw new Error("Open-Meteo : heure actuelle absente")
   const f = (now - h.time[i0]) / 3600
@@ -355,7 +350,7 @@ async function getEstimate(icao, pos) {
   return {
     icaoId: icao, name: terrain ? terrain.nom : "", lat: pos.latitude, lon: pos.longitude, obsTime: now, rawOb: "", ...cur,
     temp: mix("temperature_2m"), dewp: mix("dew_point_2m"), altim: mix("pressure_msl"),
-    low: mix("cloud_cover_low"), mid: mix("cloud_cover_mid"), visM: mix("visibility"),
+    low: mix("cloud_cover_low"), mid: mix("cloud_cover_mid"), rh: mix("relative_humidity_2m"),
     ceil: estCeiling(mix, data.elevation), _est: list, _rwys: await getRunways(icao),
   }
 }
@@ -373,7 +368,8 @@ function estCeiling(get, elev) {
   return t === null || d === null ? undefined : Math.max(0, t - d) * 400
 }
 const estCeilText = c => c === undefined ? "–" : c === null ? "Aucun bas" : `≈ ${c < 1000 ? Math.max(100, Math.round(c / 100) * 100) : Math.round(c / 500) * 500} ft`
-const estVisText = v => v === null ? "–" : v >= 9500 ? "≥ 10 km" : v < 1000 ? "< 1 km" : `≈ ${Math.round(v / 1000)} km`
+// Seuils d'humidité réglés sur ces mêmes METAR : ils repèrent environ la moitié des visibilités réduites, avec de fausses alertes
+const estVisText = rh => rh === null ? "–" : rh >= 98 ? "< 5 km ?" : rh >= 96 ? "< 8 km ?" : "> 8 km"
 // Piste en service probable : la plus favorable au vent estimé. Sens incertain si un vent tourné de 20° en désigne un autre,
 // ou si le vent est trop faible pour décider. Rend { rwy, alt, weak }, ou null sans piste connue.
 function estRunway(m, w) {
@@ -1819,11 +1815,11 @@ function estCard(m) {
     <div class="h"><b>${esc(m.icaoId)}</b><span class="b" style="background:var(--rwy)">ESTIMATION</span><span class="age">${esc(aeroText(m))}</span></div>
     <p class="s">${m.name ? esc(shortName(m)) + "<br>" : ""}Modèle météo à ${esc(obsTimeLocal(m))}. Ce n'est pas un METAR.</p>
     <div class="top"><div class="g">
-      ${cell("Vent", windText(m))}${cell("Visibilité", estVisText(m.visM))}
+      ${cell("Vent", windText(m))}${cell("Visibilité", estVisText(m.rh))}
       ${cell("Plafond", estCeilText(m.ceil))}${cell("QNH", m.altim === null ? "–" : String(Math.floor(m.altim)))}
     </div>${rwyZoom(m, "e", [])}</div>
     <div class="dec">${rwy ? `<b>${esc(estRunwayText(rwy))}</b><br>` : ""}${xw ? esc(xw) + "<br>" : ""}${num(m.temp)} / point de rosée ${num(m.dewp)}${fog ? " &nbsp;" + fog : ""}<br>Nuages bas ${pct(m.low)} · moyens ${pct(m.mid)}</div>
-    <p class="s" style="margin-top:10px">Plafond approximatif, visibilité peu fiable : compare avec les METAR voisins. La piste est déduite du vent seul, sans les consignes du terrain.<br>Source : Open-Meteo (CC BY 4.0), modèles Météo-France et Met Office.</p></div>`
+    <p class="s" style="margin-top:10px">Plafond approximatif, visibilité déduite de l'humidité et peu fiable : compare avec les METAR voisins. La piste est déduite du vent seul, sans les consignes du terrain.<br>Source : Open-Meteo (CC BY 4.0), modèles de Météo-France.</p></div>`
 }
 
 function buildHTML(d) {

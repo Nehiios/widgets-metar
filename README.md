@@ -26,7 +26,7 @@ Ce bulletin ne remplace pas le dossier météo et NOTAM officiel avant un vol.
 
 ## Terrain sans METAR
 
-« METAR choix terrain » affiche une estimation quand le terrain choisi n'a pas de METAR : vent, visibilité, plafond, température, et la piste la plus favorable au vent estimé. Ce sont des prévisions de modèles (Météo-France, et Met Office pour la visibilité) au point du terrain, fournies par [Open-Meteo](https://open-meteo.com/) (CC BY 4.0, gratuit pour un usage personnel). Le vent est assez proche des relevés, le plafond est approximatif et la visibilité peu fiable. Ce n'est pas une observation.
+« METAR choix terrain » affiche une estimation quand le terrain choisi n'a pas de METAR : vent, visibilité, plafond, température, et la piste la plus favorable au vent estimé. Ce sont des prévisions des modèles de Météo-France au point du terrain, fournies par [Open-Meteo](https://open-meteo.com/) (CC BY 4.0, gratuit pour un usage personnel). Le vent est assez proche des relevés, le plafond est approximatif. La visibilité, que ces modèles ne publient pas, est déduite de l'humidité et peu fiable. Ce n'est pas une observation.
 
 ## Source des terrains
 
