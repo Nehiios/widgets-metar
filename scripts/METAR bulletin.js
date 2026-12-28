@@ -1050,6 +1050,12 @@ async function getData() {
     const [metars, nearTafs, terrains] = await Promise.all([nearest("metar", loc, LIST_N), nearest("taf", loc, 1), getTerrains()])
     if (!metars.length) throw new Error("Aucun METAR à proximité")
     const ids = metars.map(m => m.icaoId)
+    // La recherche par zone de la NOAA a parfois un METAR de retard sur la recherche par code : on garde le plus récent
+    const latest = await loadJSON(`https://aviationweather.gov/api/data/metar?ids=${ids.join(",")}&format=json&hours=3`).catch(() => [])
+    for (const m of metars) {
+      const last = latest.filter(x => x.icaoId === m.icaoId && x.rawOb && x.obsTime > m.obsTime).sort((p, q) => q.obsTime - p.obsTime)[0]
+      if (last) Object.assign(m, { fltCat: undefined, wgst: undefined, vertVis: undefined, clouds: [] }, last)
+    }
     // Terrain le plus proche, avec ou sans METAR : ses NOTAM comptent aussi
     const ad = Object.entries(terrains).filter(([, t]) => t && typeof t.lat === "number")
       .map(([id, t]) => ({ id, name: adName(t.nom), km: distKm(loc.latitude, loc.longitude, t.lat, t.lon) })).sort((a, b) => a.km - b.km)[0]
