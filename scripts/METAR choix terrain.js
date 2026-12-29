@@ -11,6 +11,7 @@
 //   2. le terrain le plus proche (1 METAR + 1 TAF)
 //   3. les terrains les plus proches (3 METAR + 3 TAF)
 // Source : aviationweather.gov (NOAA), aucune clé API nécessaire.
+// NOTAM du terrain saisi : SOFIA-Briefing (DGAC / SIA), sans compte.
 // Terrain sans METAR : estimation par modèle météo, open-meteo.com (CC BY 4.0, gratuit pour un usage personnel).
 
 const REFRESH_MIN = 5   // iOS décide en dernier ressort (souvent 5 à 15 min)
@@ -385,9 +386,107 @@ function estRunwayText(r) {
   return `Piste en service estimée : ${r.rwy}${r.weak ? " (vent faible, autre sens possible)" : r.alt.length ? ` (ou ${r.alt.join(" / ")} si le vent tourne un peu)` : ""}`
 }
 
+// ---------- NOTAM du terrain choisi (SOFIA-Briefing) ----------
+const SOFIA = "https://sofia-briefing.aviation-civile.gouv.fr/sofia"
+const two = n => String(n).padStart(2, "0")
+const decodeHTML = s => s.replace(/&quot;/g, '"').replace(/&#0?39;|&apos;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&")
+
+// Même requête que les pages de SOFIA. La réponse est du JSON placé dans une page HTML.
+async function sofia(params, cookie) {
+  const req = new Request(SOFIA)
+  req.method = "POST"
+  req.timeoutInterval = 15
+  req.headers = { "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8", "X-Requested-With": "XMLHttpRequest", ...(cookie ? { Cookie: cookie } : {}) }
+  req.body = params.map(p => p.map(encodeURIComponent).join("=")).join("&")
+  const page = await req.loadString()
+  const status = /id="Status">(\d+)</.exec(page), msg = /id="Message">([\s\S]*?)<\/div>/.exec(page)
+  if (!status || status[1] !== "200" || !msg) throw new Error("SOFIA : " + (msg ? decodeHTML(msg[1]).trim() : "réponse illisible"))
+  return JSON.parse(decodeHTML(msg[1]))
+}
+
+// Les NOTAM demandent un cookie de session, donné par n'importe quelle page de SOFIA.
+// HEAD d'abord : la page entière pèse plus de 1 Mo.
+async function sofiaCookie() {
+  for (const method of ["HEAD", "GET"]) {
+    const req = new Request(SOFIA + "/pages/prepavol.html")
+    req.method = method
+    req.timeoutInterval = 6
+    try { await req.loadString() } catch (e) { if (!req.response) continue }
+    const cookies = ((req.response && req.response.cookies) || []).filter(c => c.name && c.value)
+    if (cookies.some(c => c.name === "JSESSIONID")) return cookies.map(c => `${c.name}=${c.value}`).join("; ")
+  }
+  return "" // iOS a pu garder le cookie de lui-même : la requête est tentée quand même
+}
+
+// NOTAM en vigueur ou à venir dans les 24 h. Résultat : { LFTH: [...] }.
+// Un terrain absent de la réponse n'est PAS un terrain sans NOTAM : il est absent du résultat, et signalé comme tel.
+async function getNotams(ids) {
+  const cookie = await sofiaCookie()
+  const from = new Date(Date.now() + 60000).toISOString().slice(0, 17) + "00Z" // SOFIA refuse une heure déjà passée
+  const d = await sofia([[":operation", "postAeroPibRequest"], ["valid_from", from], ["duration", "2400"], ["traffic", "VI"],
+    ["uuid", ""], ["isFromSofia", "true"], ...ids.map(i => ["aero[]", i])], cookie)
+  if (!d.listnotams || !Array.isArray(d.listnotams.AD)) throw new Error("SOFIA : réponse sans liste de NOTAM")
+  const out = {}
+  for (const ad of d.listnotams.AD) {
+    const seen = new Set(), list = []
+    for (const n of Object.values(ad).filter(Array.isArray).flat()) {
+      if (!n || !(n.itemE || (n.multiLanguage && n.multiLanguage.itemE)) || seen.has(n.id)) continue
+      seen.add(n.id)
+      const q = n.qLine || {}
+      list.push({ ref: `${n.series || ""}${String(n.number || "").padStart(4, "0")}/${n.year || ""}`, sub: q.code23 || "", cond: q.code45 || "",
+        from: n.startValidity, to: n.endValidity, sched: n.itemD || "", fr: !!(n.multiLanguage && n.multiLanguage.itemE), text: (n.multiLanguage && n.multiLanguage.itemE) || n.itemE })
+    }
+    out[ad.code] = list.sort((a, b) => notamRank(a) - notamRank(b))
+  }
+  // SNOWTAM : texte brut, rattaché au terrain qu'il cite
+  for (const s of d.snowtams || []) {
+    const raw = typeof s === "string" ? s : JSON.stringify(s)
+    for (const id of ids) if (out[id] && raw.includes(id)) out[id].unshift({ ref: "SNOWTAM", sub: "", cond: "", text: (s && (s.itemE || s.text || s.message)) || raw, fr: true })
+  }
+  return out
+}
+// Code Q du NOTAM : FALC = aérodrome fermé, MRLC = piste fermée
+const closedAd = n => n.cond === "LC" && ["FA", "MR"].includes(n.sub)
+const notamRank = n => closedAd(n) ? 0 : ["LC", "AU", "AS", "LT"].includes(n.cond) ? 1 : 2
+function notamTag(n) {
+  if (closedAd(n)) return n.sub === "FA" ? "Aérodrome fermé" : "Piste fermée"
+  return { LC: "Fermé", AU: "Indisponible", AS: "Hors service", LT: "Restriction", AH: "Horaires" }[n.cond] || ""
+}
+// SOFIA coupe les lignes vers 70 caractères : une ligne longue est recollée à la suivante, sauf devant une liste
+function unwrap(s) {
+  const out = []
+  let long = false
+  for (const l of String(s).split("\n").map(l => l.trimEnd())) {
+    if (long && l && !/^\s*[-*•]/.test(l)) out[out.length - 1] += " " + l.trim()
+    else out.push(l)
+    long = l.length >= 55
+  }
+  return out.join("\n")
+}
+function notamDates(n) {
+  if (!n.from) return ""
+  const f = s => { const d = new Date(s); return isNaN(d) ? esc(s) : `${two(d.getUTCDate())}/${two(d.getUTCMonth() + 1)}/${d.getUTCFullYear()} ${zulu(d)}` }
+  return `du ${f(n.from)} ${n.to === "PERM" ? "· permanent" : n.to ? "au " + f(n.to) : ""}`
+}
+// NOTAM d'un terrain : { id, list }. list vaut null s'ils n'ont pas été reçus, à ne jamais présenter comme « aucun NOTAM ».
+async function notamsOf(icao) {
+  try { return { id: icao, list: (await getNotams([icao]))[icao] || null } } catch (e) {
+    return { id: icao, list: null, unknown: /Aucun aérodrome trouvé/.test(String(e && e.message)) }
+  }
+}
+function notamCard({ id, list, unknown }) {
+  const head = n => `<div class="h"><b>${esc(id)}</b><span class="age">${n}</span></div>`
+  if (!list) return `<div class="card">${head("")}<p class="l wn">${unknown ? "Terrain inconnu de SOFIA-Briefing : NOTAM non disponibles ici." : "NOTAM non reçus : ne pas en conclure qu'il n'y en a pas."}</p></div>`
+  if (!list.length) return `<div class="card">${head("aucun NOTAM")}</div>`
+  const item = n => { const tag = notamTag(n); return `<div class="nm${closedAd(n) ? " cl" : ""}"><p class="nh"><b>${esc(n.ref)}</b>${tag ? `<span class="tg">${tag}</span>` : ""}</p><p class="nd">${notamDates(n)}${n.sched ? `<br>Horaires : ${esc(n.sched)}` : ""}</p><p class="nt2">${esc(unwrap(n.text))}</p></div>` }
+  const top = list.slice(0, 5), rest = list.slice(5)
+  return `<div class="card">${head(`${list.length} NOTAM`)}${top.map(item).join("")}${rest.length ? `<details><summary>${rest.length > 1 ? `Voir les ${rest.length} autres` : "Voir le dernier"}</summary>${rest.map(item).join("")}</details>` : ""}</div>`
+}
+
 // Données de la vue détaillée selon le choix { mode: "icao" | "one" | "many", icao }
 async function getViewData(choice) {
   const notes = []
+  const asking = choice.mode === "icao" ? notamsOf(choice.icao) : null // en même temps que la météo, pour ne pas allonger l'attente
   let loc = null
   try { loc = await getLocation() } catch (e) {}
   let metars, tafs, h1, h2, estimating = null
@@ -439,8 +538,9 @@ async function getViewData(choice) {
     h2 = n === 1 ? "TAF le plus proche" : "TAF les plus proches"
   }
   await Promise.all(metars.map(async m => { m._rwys = await getRunways(m.icaoId) }))
-  const [est] = await Promise.all([estimating, attachHistory(metars)])
-  return { metars, tafs, est, stale: false, notes, h1, h2 }
+  const [est, notams] = await Promise.all([estimating, asking, attachHistory(metars)])
+  for (const n of (notams && notams.list) || []) if (closedAd(n)) notes.unshift(`⚠️ NOTAM ${notams.id} : ${notamTag(n).toLowerCase()}, voir ${n.ref} plus bas.`)
+  return { metars, tafs, est, notams, stale: false, notes, h1, h2 }
 }
 
 // ---------- Décodage METAR ----------
@@ -1838,6 +1938,11 @@ function buildHTML(d) {
 
   const legend = ["VFR", "MVFR", "IFR", "LIFR"].map(c => `<span><i style="background:${HEX[c]}"></i>${c}</span>`).join("")
 
+  // NOTAM : après les bulletins du terrain, ou avant ceux des voisins s'il n'en a aucun
+  const notams = d.notams ? `<h2>NOTAM des prochaines 24 h</h2><div class="cards">${notamCard(d.notams)}</div>
+  <p class="s nb">Heures en UTC. NOTAM du terrain seulement : ni zones, ni itinéraire. Source : <a href="https://sofia-briefing.aviation-civile.gouv.fr/">SOFIA-Briefing</a>, DGAC / SIA. À vérifier dans le dossier officiel avant un vol.</p>` : ""
+  const own = d.notams && [...d.metars, ...d.tafs].some(x => x.icaoId === d.notams.id)
+
   return `<!DOCTYPE html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">
   <style>
     :root{color-scheme:light dark;--bg:#f4f6f9;--fg:#111;--sub:#5c6370;--card:#fff;--empty:#dfe3e8}
@@ -1883,6 +1988,17 @@ function buildHTML(d) {
     @media(min-width:760px){.cards{grid-template-columns:1fr 1fr;align-items:start}}
     .h .age b{font-size:13px;letter-spacing:0}
     .zoom{cursor:pointer;-webkit-tap-highlight-color:transparent}
+    a{color:var(--act)}
+    p.nb{margin:8px 4px 0}
+    .l{margin:8px 0 0;line-height:1.45}
+    .wn{color:var(--wind)}
+    .nm{margin-top:12px;padding-top:12px;border-top:1px solid var(--line)}
+    .nm.cl .tg{background:#c0392b;color:#fff}
+    .nh{margin:0;display:flex;align-items:center;gap:8px}
+    .tg{font-size:12px;font-weight:650;padding:2px 7px;border-radius:5px;background:var(--empty)}
+    .nd{margin:3px 0 0;font-size:12px;color:var(--sub);line-height:1.4}
+    .nt2{margin:6px 0 0;font-size:13px;line-height:1.45;white-space:pre-line;overflow-wrap:anywhere}
+    summary{margin-top:12px;color:var(--act);font-size:15px;padding:8px 0}
     .hint{color:var(--sub);font-size:12px;margin:-2px 4px 8px}
     #zv{position:fixed;inset:0;z-index:9;display:flex;flex-direction:column;gap:10px;box-sizing:border-box;padding:6px 12px calc(14px + var(--sb,0px));background:var(--bg);-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;touch-action:pan-y}
     #zv[hidden]{display:none}
@@ -1947,10 +2063,12 @@ function buildHTML(d) {
   </style></head><body><div id="pw"><div id="pg">
   ${(d.notes || []).map(n => `<p class="stale">${esc(n)}</p>`).join("")}
   ${est ? `<h2>Estimation pour ${esc(d.est.icaoId)}</h2>${hint}<div class="cards">${est}</div>` : ""}
+  ${own ? "" : notams}
   <h2>${esc(d.h1)}</h2>${est ? "" : hint}<div class="cards">${metarCards}</div>
   <h2>${esc(d.h2)}</h2>
   <div class="legend">${legend}<span>· liseré du haut = TEMPO / PROB</span><span>· teinte foncée = nuit</span></div>
   <div class="cards">${tafCards}</div>
+  ${own ? notams : ""}
   <p style="text-align:center;margin:26px 0 8px"><button id="cc" style="font:inherit;font-size:13px;padding:8px 16px;border-radius:10px;border:1px solid var(--sub);background:transparent;color:var(--sub)">🗑 Vider le cache</button></p>
   </div></div>
   <script>
@@ -2241,6 +2359,7 @@ function attachCacheHandler(wv) {
       wv.evaluateJavaScript("var b=document.getElementById('cc');b.textContent='✓ Cache vidé';b.disabled=true;b.style.opacity=.6", false)
       return false
     }
+    if (/^https:/.test(String(req.url))) { Safari.open(String(req.url)); return false }
     return true
   }
 }
