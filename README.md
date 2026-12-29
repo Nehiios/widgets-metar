@@ -27,6 +27,10 @@ Le script envoie une notification ; la toucher ouvre le bulletin complet.
 
 Ce bulletin ne remplace pas le dossier météo et NOTAM officiel avant un vol.
 
+## NOTAM du terrain choisi
+
+Quand un code OACI est saisi, « METAR choix terrain » affiche aussi les NOTAM du terrain, en vigueur ou à venir dans les 24 h, lus sur [SOFIA-Briefing](https://sofia-briefing.aviation-civile.gouv.fr/) (DGAC / SIA). Un aérodrome ou une piste fermés sont signalés en haut de la page. NOTAM du terrain seulement : ni zones, ni itinéraire. Ils ne remplacent pas le dossier officiel avant un vol.
+
 ## Terrain sans METAR
 
 « METAR choix terrain » affiche une estimation quand le terrain choisi n'a pas de METAR : vent, visibilité, plafond, température, et la piste la plus favorable au vent estimé. Ce sont des prévisions des modèles de Météo-France au point du terrain, fournies par [Open-Meteo](https://open-meteo.com/) (CC BY 4.0, gratuit pour un usage personnel). Le vent est assez proche des relevés, le plafond est approximatif. La visibilité, que ces modèles ne publient pas, est déduite de l'humidité et peu fiable. Ce n'est pas une observation.
