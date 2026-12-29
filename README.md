@@ -27,6 +27,10 @@ Le script envoie une notification ; la toucher ouvre le bulletin complet.
 
 Ce bulletin ne remplace pas le dossier météo et NOTAM officiel avant un vol.
 
+## Terrain sans METAR
+
+« METAR choix terrain » affiche une estimation quand le terrain choisi n'a pas de METAR : vent, visibilité, plafond, température, et la piste la plus favorable au vent estimé. Ce sont des prévisions des modèles de Météo-France au point du terrain, fournies par [Open-Meteo](https://open-meteo.com/) (CC BY 4.0, gratuit pour un usage personnel). Le vent est assez proche des relevés, le plafond est approximatif. La visibilité, que ces modèles ne publient pas, est déduite de l'humidité et peu fiable. Ce n'est pas une observation.
+
 ## Source des terrains
 
 - **Pistes et positions des terrains** : [SIA](https://www.sia.aviation-civile.gouv.fr/), AIP France et cartes VAC, qui fait foi, sous [Licence Ouverte](https://www.sia.aviation-civile.gouv.fr/produits-numeriques-en-libre-disposition.html). La date de l'édition utilisée est dans `terrains.json` (`sia`) et en tête de `ecarts.md`. Le SIA ne cautionne pas ces widgets.
