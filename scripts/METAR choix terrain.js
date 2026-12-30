@@ -2002,13 +2002,14 @@ function buildHTML(d) {
     .hint{color:var(--sub);font-size:12px;margin:-2px 4px 8px}
     #zv{position:fixed;inset:0;z-index:9;display:flex;flex-direction:column;gap:10px;box-sizing:border-box;padding:6px 12px calc(14px + var(--sb,0px));background:var(--bg);-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;touch-action:pan-y}
     #zv[hidden]{display:none}
-    /* Cadre de la page. Pendant l'animation, il la coupe au bord gauche de l'écran agrandi : derrière les boutons de Scriptable,
-       iOS n'affiche pas l'écran agrandi (élément fixe) mais laisse passer la page, qui se voyait donc au-dessus de lui */
+    /* Cadre de la page, qui coupe ce qui sort de l'écran pendant l'animation */
     #pw{display:flow-root;position:relative;margin:-16px -14px -40px;padding:16px 14px 40px}
     #pw.mv{overflow:hidden;min-height:calc(100vh + 160px);padding-bottom:140px}
-    /* Ombre de l'écran agrandi : dessinée au bord du cadre et non sur l'écran agrandi, pour monter elle aussi derrière les boutons */
-    #pw.mv::after{content:"";position:absolute;right:0;top:0;bottom:0;width:34px;pointer-events:none;
-      background:linear-gradient(to left,rgba(0,0,0,.149),rgba(0,0,0,.116) 15%,rgba(0,0,0,.083) 29%,rgba(0,0,0,.053) 44%,rgba(0,0,0,.031) 59%,rgba(0,0,0,.012) 79%,transparent)}
+    /* Double de l'écran agrandi pendant l'animation, avec l'arrondi de l'appareil (--cr) et l'ombre qui le suit. Il est dessiné dans la page :
+       derrière les boutons de Scriptable, iOS n'affiche pas l'écran agrandi (élément fixe) mais laisse passer la page, qui se voyait donc au-dessus de lui */
+    #pe{display:none;position:absolute;left:0;right:0;top:0;pointer-events:none;background:var(--bg);border-radius:var(--cr,0) 0 0 var(--cr,0);box-shadow:0 0 33px rgba(0,0,0,.3)}
+    #pw.mv #pe{display:block}
+    #zv.mv{border-top-left-radius:var(--ct,0);border-bottom-left-radius:var(--cr,0)}
     #zv.an{pointer-events:none}
     .zh{position:relative;display:flex;align-items:center;justify-content:center;min-height:44px}
     .zh b{font-size:17px}
@@ -2070,7 +2071,7 @@ function buildHTML(d) {
   <div class="cards">${tafCards}</div>
   ${own ? notams : ""}
   <p style="text-align:center;margin:26px 0 8px"><button id="cc" style="font:inherit;font-size:13px;padding:8px 16px;border-radius:10px;border:1px solid var(--sub);background:transparent;color:var(--sub)">🗑 Vider le cache</button></p>
-  </div></div>
+  </div><div id="pe"></div></div>
   <script>
     var ccArmed = false
     document.getElementById("cc").addEventListener("click", function () {
@@ -2161,10 +2162,34 @@ function buildHTML(d) {
       var wide = 0
       function lock() {
         var z = $("zv"), small = Math.min(screen.width, screen.height) < 700
+        var band = !small ? 20 : innerWidth > innerHeight ? 21 : 34, off = $("pg").hidden
         wide = innerWidth
         z.style.height = ""
-        z.style.setProperty("--sb", ($("pg").hidden ? 0 : !small ? 20 : innerWidth > innerHeight ? 21 : 34) + "px")
-        z.style.height = z.offsetHeight + "px"
+        z.style.setProperty("--sb", (off ? 0 : band) + "px")
+        var h = z.offsetHeight
+        z.style.height = h + "px"
+        corners(h + (off ? band : 0))
+      }
+      // Arrondi de l'écran selon l'appareil, en points (relevé dans le simulateur d'Apple). Une page web ne peut pas le demander à iOS :
+      // l'appareil est reconnu à la taille de son écran (et, en 820 x 1180, à ses couleurs : iPad Air 18, iPad 25). Appareil inconnu, à bouton d'accueil ou en fenêtre : coins droits.
+      var CORNERS = { "375x812": 44, "390x844": 47.33, "393x852": 55, "402x874": 62, "414x896": devicePixelRatio > 2 ? 39 : 41.5, "420x912": 62, "428x926": 53.33, "430x932": 55, "440x956": 62,
+        "744x1133": 21.5, "820x1180": matchMedia("(color-gamut:p3)").matches ? 18 : 25, "834x1194": 18, "834x1210": 30, "1024x1366": 18, "1032x1376": 30 }
+      // r : arrondi ; top : hauteur de l'écran au-dessus de l'écran agrandi, derrière les boutons de Scriptable ; h : hauteur de l'écran
+      var edge = { r: 0, top: 200, h: 3000 }
+      function corners(used) {
+        var a = Math.min(screen.width, screen.height), b = Math.max(screen.width, screen.height), land = innerWidth > innerHeight
+        var h = land ? a : b, top = h - used, r = CORNERS[a + "x" + b] || 0
+        var full = innerWidth === (land ? b : a) && top >= 0 && top < 200
+        edge = full && r ? { r: r, top: top, h: h } : { r: 0, top: 200, h: 3000 }
+        r = edge.r
+        var d = Math.max(0, r - edge.top) // part de l'arrondi du haut qui tombe sur l'écran agrandi lui-même
+        ;["zv", "pe"].forEach(function (id) { $(id).style.setProperty("--cr", r + "px") })
+        $("zv").style.setProperty("--ct", d ? (r - Math.sqrt(r * r - d * d)) + "px " + d + "px" : "0px")
+      }
+      // Cale le bord arrondi sur le haut et le bas de l'écran, à l'endroit où la page est défilée
+      function placeEdge() {
+        var s = $("pe").style
+        s.top = scrollY - edge.top + "px"; s.height = edge.h + "px"
       }
       function draw() {
         var o = matchMedia("(orientation:landscape)").matches ? "l" : "p"
@@ -2201,6 +2226,7 @@ function buildHTML(d) {
         $("zv").hidden = false
         document.body.style.overflow = "hidden"
         lock()
+        placeEdge()
         draw()
         slide(1, 0, opened)
       }
@@ -2222,6 +2248,7 @@ function buildHTML(d) {
         $("pg").hidden = false
         fitCharts() // l'écran a pu tourner entre-temps
         headroom(true)
+        placeEdge()
       }
       function close() {
         settle()
@@ -2233,11 +2260,11 @@ function buildHTML(d) {
       // Glissement à la manière d'iOS : l'écran agrandi arrive par la droite et y repart, la page bouge un peu dessous.
       // q : part de l'écran agrandi sortie à droite (0 en place, 1 parti)
       var anims = [], end = null
-      // Le bord droit du cadre suit le bord gauche de l'écran agrandi ; la page est décalée d'autant dans l'autre sens, moins ses 28 %.
-      var PARTS = ["zv", "pw", "pg"]
+      // L'écran agrandi et son double dans la page (pe) avancent ensemble ; la page recule de 28 % dessous.
+      var PARTS = ["zv", "pg", "pe"]
       function pose(q) {
         var w = $("pw").offsetWidth, x = function (v) { return "translateX(" + v + "px)" }
-        return [{ transform: x(q * w) }, { transform: x((q - 1) * w) }, { transform: x((1 - q) * 0.72 * w), opacity: 0.55 + 0.45 * q }]
+        return [{ transform: x(q * w) }, { transform: x((q - 1) * 0.28 * w), opacity: 0.55 + 0.45 * q }, { transform: x(q * w) }]
       }
       function moving(on) { ["zv", "pw"].forEach(function (id) { $(id).classList.toggle("mv", on) }) }
       function slide(from, to, done) {
