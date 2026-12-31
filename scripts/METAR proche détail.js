@@ -49,6 +49,19 @@ async function getLocation() {
     throw new Error("Position indisponible")
   }
 }
+const wait = ms => new Promise(r => Timer.schedule(ms, false, r))
+// Page ouverte : iOS peut ne jamais donner la position. Au bout de 10 s on prend la dernière connue
+// (60 s s'il n'y en a pas : iOS est peut-être en train de demander l'autorisation).
+async function position() {
+  if (config.runsInWidget) return getLocation()
+  const path = P("metar_last_location.json"), saved = fm.fileExists(path)
+  const loc = await Promise.race([getLocation(), wait(saved ? 10000 : 60000).then(() => null)])
+  if (loc) return loc
+  LOC_ERR = "pas de réponse"
+  LOC_STATE = saved ? "saved" : "none"
+  if (!saved) throw new Error("Position indisponible")
+  return JSON.parse(fm.readString(path))
+}
 // Raison affichée quand les données viennent du cache
 function failReason(e) {
   const msg = String((e && e.message) || e).slice(0, 70)
@@ -231,13 +244,13 @@ async function attachHistory(metars) {
 async function getData() {
   const cache = P("metar_taf_nearest.json")
   try {
-    const loc = await getLocation()
+    const loc = await position(), oldPos = LOC_STATE === "saved"
     const [metars, tafs] = await Promise.all([nearest("metar", loc, LIST_N), nearest("taf", loc, LIST_N)])
     await Promise.all(metars.map(async m => { m._rwys = await getRunways(m.icaoId) }))
     if (!config.runsInWidget) await attachHistory(metars)
     const data = { metars, tafs, ts: Date.now() }
     try { fm.writeString(cache, JSON.stringify(data)) } catch (e) {}
-    return { ...data, stale: false }
+    return { ...data, oldPos, stale: false }
   } catch (e) {
     const f = failReason(e)
     if (fm.fileExists(cache)) return { ...JSON.parse(fm.readString(cache)), stale: true, ...f }
@@ -1616,6 +1629,7 @@ function buildHTML(d) {
     @media(orientation:landscape) and (max-height:600px){.rl{padding:1px 8px;line-height:1.15;font-size:13px}.rl b{font-size:16px}.rl small{line-height:1.1}.rl em{font-size:11px}.rt{padding:4px 8px 5px}}
   </style></head><body><div id="pw"><div id="pg">
   ${d.stale ? `<p class="stale">⚠️ ${esc(staleLabel(d))} – dernières données en cache.</p>` : ""}
+  ${d.oldPos ? `<p class="stale">📍 Position actuelle indisponible : stations proches de la dernière position connue.</p>` : ""}
   <h2>METAR les plus proches</h2>${(metarCards + tafCards).includes('class="zoom"') ? `<p class="hint">Touche un graphique ou le schéma des pistes pour l'agrandir.</p>` : ""}<div class="cards">${metarCards}</div>
   <h2>TAF les plus proches</h2>
   <div class="legend">${legend}<span>· liseré du haut = TEMPO / PROB</span><span>· teinte foncée = nuit</span></div>
@@ -1940,15 +1954,69 @@ function attachCacheHandler(wv) {
   }
 }
 
-// ---------- Main ----------
-const data = await getData()
+// ---------- Ouverture de la page ----------
+const messageHTML = (txt, more) => `<!DOCTYPE html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><style>
+  :root{color-scheme:light dark}
+  body{margin:0;height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;text-align:center;background:#f4f6f9;color:#5c6370;font:15px -apple-system,system-ui}
+  p{margin:0 32px}
+  .r{width:28px;height:28px;border-radius:50%;border:3px solid rgba(128,136,148,.3);border-top-color:#3498db;animation:t 1s linear infinite}
+  .l{font-size:13px;opacity:0;animation:v .3s 8s forwards}
+  @keyframes t{to{transform:rotate(360deg)}}@keyframes v{to{opacity:1}}
+  @media(prefers-color-scheme:dark){body{background:#15181d;color:#9aa0a8}}
+  </style></head><body>${more}<p>${txt}</p></body></html>`
+const loadingHTML = () => messageHTML(`Chargement des METAR et TAF…</p><p class="l">La réponse est plus longue que d'habitude.`, `<div class="r"></div>`)
 
-if (config.runsInWidget) {
-  Script.setWidget(buildWidget(data))
-} else {
+// Une page restée ouverte quand on quitte Scriptable peut être vidée par iOS (page blanche), et gêner l'ouverture suivante.
+// La page s'ouvre donc tout de suite sur « Chargement », puis le script vérifie qu'elle est vraiment à l'écran :
+// sinon il se relance une fois, ce qui ferme les pages restées ouvertes. Au retour dans Scriptable, une page vidée est rechargée.
+async function showPage() {
   const wv = new WebView()
   attachCacheHandler(wv)
-  await wv.loadHTML(buildHTML(data))
-  await wv.present(true)
+  let closed = false
+  const load = html => Promise.race([wv.loadHTML(html), wait(5000)]).catch(() => {})
+  const fill = async pending => {
+    let html
+    try { html = buildHTML(await pending) } catch (e) { html = messageHTML(`Affichage impossible : ${esc(String((e && e.message) || e).slice(0, 120))}`, "") }
+    if (!closed) await load(html)
+  }
+  // « visible » : page remplie et à l'écran ; « hidden » : pas à l'écran ; autre ou sans réponse : page vidée
+  const state = () => Promise.race([
+    wv.evaluateJavaScript("document.body && document.body.children.length ? document.visibilityState : 'vide'", false),
+    wait(2000)
+  ]).catch(() => null)
+
+  const data = getData()
+  await Promise.all([load(loadingHTML()), wait(700)]) // 0,7 s : le temps que Scriptable ferme une page précédente
+  const end = wv.present(true).then(() => { closed = true }, () => { closed = true })
+  const filled = fill(data)
+
+  const limit = Date.now() + 5000
+  let ok = false
+  while (!closed && !ok && Date.now() < limit) {
+    await Promise.race([end, wait(500)])
+    ok = closed || (await state()) === "visible"
+  }
+  if (!ok && !closed && !args.queryParameters.relance) {
+    Safari.open(URLScheme.forRunningScript() + "&relance=1")
+    return
+  }
+
+  await Promise.race([end, filled])
+  while (!closed) {
+    const t = Date.now()
+    await Promise.race([end, wait(3000)])
+    // Plus de 10 s pour une attente de 3 s : Scriptable était en arrière-plan
+    if (!closed && Date.now() - t > 10000 && !["visible", "hidden"].includes(await state())) {
+      await load(loadingHTML())
+      await fill(getData())
+    }
+  }
+}
+
+// ---------- Main ----------
+if (config.runsInWidget) {
+  Script.setWidget(buildWidget(await getData()))
+} else {
+  await showPage()
 }
 Script.complete()
