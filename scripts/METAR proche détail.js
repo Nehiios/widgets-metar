@@ -66,8 +66,9 @@ function mark(step) {
   try { fm.writeString(OPEN_LOG, JSON.stringify(opens)) } catch (e) {}
 }
 const openText = o => `${new Date(o.t).toTimeString().slice(0, 5)}${o.relance ? " (relancé)" : o.retour ? " (retour)" : ""} : ` +
-  [["moteur", "moteur"], ["attente", "attente"], ["pos", "position"], ["data", "bulletins"], ["page", "page"]]
-    .map(([k, n]) => `${n} ${o[k] === undefined ? "–" : (o[k] / 1000).toFixed(1).replace(".", ",")}`).join(" · ")
+  [["moteur", "moteur"], ["attente", "attente"], ["pos", "position"], ["data", "bulletins"], ["page", "page"], ["essais", "essais"]]
+    .filter(([k]) => k !== "essais" || o.essais)
+    .map(([k, n]) => `${n} ${o[k] === undefined ? "–" : k === "essais" ? o[k] : (o[k] / 1000).toFixed(1).replace(".", ",")}`).join(" · ")
 
 const wait = ms => new Promise(r => Timer.schedule(ms, false, r))
 // Page ouverte : iOS peut ne jamais donner la position. Au bout de 10 s on prend la dernière connue
@@ -1977,8 +1978,8 @@ function attachCacheHandler(wv) {
 }
 
 // ---------- Ouverture de la page ----------
-// PAINT : heure où la page est réellement dessinée à l'écran
-const PAINT = `<script>requestAnimationFrame(function(){requestAnimationFrame(function(){window.painted=Date.now()})})</script>`
+// Numéro posé par la page une fois réellement dessinée à l'écran
+const paint = n => `<script>requestAnimationFrame(function(){requestAnimationFrame(function(){window.painted=${n}})})</script>`
 const messageHTML = (txt, more) => `<!DOCTYPE html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><style>
   :root{color-scheme:light dark}
   body{margin:0;height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;text-align:center;background:#f4f6f9;color:#5c6370;font:15px -apple-system,system-ui}
@@ -1987,7 +1988,7 @@ const messageHTML = (txt, more) => `<!DOCTYPE html><html><head><meta name="viewp
   .l{font-size:13px;opacity:0;animation:v .3s 8s forwards}
   @keyframes t{to{transform:rotate(360deg)}}@keyframes v{to{opacity:1}}
   @media(prefers-color-scheme:dark){body{background:#15181d;color:#9aa0a8}}
-  </style></head><body>${PAINT}${more}<p>${txt}</p></body></html>`
+  </style></head><body>${more}<p>${txt}</p></body></html>`
 const loadingHTML = () => messageHTML(`Chargement des METAR et TAF…</p><p class="l">La réponse est plus longue que d'habitude.`, `<div class="r"></div>`)
 
 // Une page restée ouverte quand on quitte Scriptable peut être vidée par iOS (page blanche), et gêner l'ouverture suivante.
@@ -2000,13 +2001,26 @@ async function showPage() {
   const wv = new WebView()
   attachCacheHandler(wv)
   let closed = false, filledAt = 0
-  const load = html => Promise.race([wv.loadHTML(html), wait(5000)]).catch(() => {})
+  let num = 0
+  const load = (html, ms = 5000) => Promise.race([wv.loadHTML(html + paint(++num)), wait(ms)]).catch(() => {})
+  // Charge une page et vérifie qu'elle est dessinée, sinon recommence : quand iOS a vidé la page, le premier chargement peut se perdre
+  // (mesuré le 01/01/2027 : « Chargement » jamais affiché en 5 s, puis la page suivante en 0,7 s)
+  const show = async (html, ms, checks, stop = () => false) => {
+    for (let i = 0; i < 4 && !closed && !stop(); i++) {
+      await load(html, ms)
+      for (let j = 0; j < checks && !closed && !stop(); j++) {
+        if (await ask(`window.painted === ${num}`, 300) === true) return
+        await wait(100)
+      }
+      if (opens[0]) opens[0].essais = (opens[0].essais || 1) + 1
+    }
+  }
   const fill = async pending => {
     let html
-    try { const d = await pending; mark("data"); html = buildHTML(d) + PAINT } catch (e) { html = messageHTML(`Affichage impossible : ${esc(String((e && e.message) || e).slice(0, 120))}`, "") }
+    try { html = buildHTML(await pending) } catch (e) { html = messageHTML(`Affichage impossible : ${esc(String((e && e.message) || e).slice(0, 120))}`, "") }
     if (closed) return
-    await load(html)
     filledAt = Date.now()
+    await show(html, 2000, 6)
     for (let i = 0; i < 60 && !closed && opens[0].page === undefined; i++) {
       if (await ask("!!(window.painted && document.getElementById('op'))") === true) mark("page")
       else await wait(500)
@@ -2023,7 +2037,8 @@ async function showPage() {
     return st
   }
 
-  const data = getData()
+  const fetchData = () => { const d = getData(); d.then(() => mark("data"), () => {}); return d }
+  const data = fetchData()
   await Promise.all([load(loadingHTML()), wait(700)]) // 0,7 s : le temps que Scriptable ferme une page précédente
   const end = wv.present(true).then(() => { closed = true }, () => { closed = true })
   const filled = fill(data)
@@ -2049,9 +2064,11 @@ async function showPage() {
     const old = Date.now() - filledAt > REFRESH_MIN * 60000
     if (!old && ["visible", "hidden"].includes(await state(700))) continue
     markReturn()
-    const fresh = getData() // demandés tout de suite, pendant que « Chargement » s'affiche
-    await load(loadingHTML())
-    state()
+    let ready = false
+    const fresh = fetchData() // demandés tout de suite, pendant que « Chargement » s'affiche
+    fresh.then(() => { ready = true }, () => { ready = true })
+    await show(loadingHTML(), 600, 2, () => ready)
+    await state(700) // pour la mesure
     await fill(fresh)
   }
 }
