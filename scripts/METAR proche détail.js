@@ -49,9 +49,13 @@ async function getLocation() {
     throw new Error("Position indisponible")
   }
 }
-// Mesure provisoire de l'ouverture de la page : secondes depuis le lancement, 5 dernières gardées et affichées en bas de la page
-const T0 = Date.now(), OPEN_LOG = P("metar_ouvertures.json")
-let opens = []
+// Mesure provisoire de l'ouverture de la page : secondes depuis le lancement, ou depuis le retour sur une page restée ouverte ; 5 dernières gardées et affichées en bas de la page
+const OPEN_LOG = P("metar_ouvertures.json")
+let T0 = Date.now(), opens = []
+function markReturn() { // nouvelle ligne : même script, page rechargée
+  T0 = Date.now()
+  opens = [{ t: T0, retour: true }, ...opens].slice(0, 5)
+}
 function mark(step) {
   if (config.runsInWidget) return
   if (!opens.length) {
@@ -61,7 +65,7 @@ function mark(step) {
   if (opens[0][step] === undefined) opens[0][step] = Date.now() - T0
   try { fm.writeString(OPEN_LOG, JSON.stringify(opens)) } catch (e) {}
 }
-const openText = o => `${new Date(o.t).toTimeString().slice(0, 5)}${o.relance ? " (relancé)" : ""} : ` +
+const openText = o => `${new Date(o.t).toTimeString().slice(0, 5)}${o.relance ? " (relancé)" : o.retour ? " (retour)" : ""} : ` +
   [["moteur", "moteur"], ["attente", "attente"], ["pos", "position"], ["data", "bulletins"], ["page", "page"]]
     .map(([k, n]) => `${n} ${o[k] === undefined ? "–" : (o[k] / 1000).toFixed(1).replace(".", ",")}`).join(" · ")
 
@@ -1989,17 +1993,20 @@ const loadingHTML = () => messageHTML(`Chargement des METAR et TAF…</p><p clas
 // Une page restée ouverte quand on quitte Scriptable peut être vidée par iOS (page blanche), et gêner l'ouverture suivante.
 // La page s'ouvre donc tout de suite sur « Chargement », puis le script vérifie qu'elle est vraiment à l'écran :
 // sinon il se relance une fois, ce qui ferme les pages restées ouvertes. Une page qui ne répond pas encore n'est pas relancée :
-// iOS démarre parfois lentement l'affichage des pages web, et tout recommencer allongerait l'attente. Au retour dans Scriptable, une page vidée est rechargée.
+// iOS démarre parfois lentement l'affichage des pages web, et tout recommencer allongerait l'attente.
+// Tant que la page est ouverte, toucher le widget ne relance pas le script (constaté le 01/01/2027) : l'ancienne page revient, vidée ou avec
+// de vieux bulletins. Au retour dans Scriptable, elle est donc rechargée si elle est vidée ou si elle a plus de REFRESH_MIN minutes.
 async function showPage() {
   const wv = new WebView()
   attachCacheHandler(wv)
-  let closed = false
+  let closed = false, filledAt = 0
   const load = html => Promise.race([wv.loadHTML(html), wait(5000)]).catch(() => {})
   const fill = async pending => {
     let html
     try { const d = await pending; mark("data"); html = buildHTML(d) + PAINT } catch (e) { html = messageHTML(`Affichage impossible : ${esc(String((e && e.message) || e).slice(0, 120))}`, "") }
     if (closed) return
     await load(html)
+    filledAt = Date.now()
     for (let i = 0; i < 60 && !closed && opens[0].page === undefined; i++) {
       if (await ask("!!(window.painted && document.getElementById('op'))") === true) mark("page")
       else await wait(500)
@@ -2008,9 +2015,9 @@ async function showPage() {
     await ask(`var o=document.getElementById('op');if(o)o.textContent=${JSON.stringify(txt)};1`)
   }
   // « visible » : page remplie et à l'écran ; « hidden » : pas à l'écran ; autre ou sans réponse : page vidée
-  const ask = js => Promise.race([wv.evaluateJavaScript(js, false), wait(2000)]).catch(() => null)
-  const state = async () => {
-    const [st, painted] = String(await ask("(document.body && document.body.children.length ? document.visibilityState : 'vide') + ' ' + (window.painted ? 1 : 0)")).split(" ")
+  const ask = (js, ms = 2000) => Promise.race([wv.evaluateJavaScript(js, false), wait(ms)]).catch(() => null)
+  const state = async ms => {
+    const [st, painted] = String(await ask("(document.body && document.body.children.length ? document.visibilityState : 'vide') + ' ' + (window.painted ? 1 : 0)", ms)).split(" ")
     if (st === "visible" || st === "hidden") mark("moteur")
     if (painted === "1") mark("attente")
     return st
@@ -2036,12 +2043,16 @@ async function showPage() {
   await Promise.race([end, filled])
   while (!closed) {
     const t = Date.now()
-    await Promise.race([end, wait(3000)])
-    // Plus de 10 s pour une attente de 3 s : Scriptable était en arrière-plan
-    if (!closed && Date.now() - t > 10000 && !["visible", "hidden"].includes(await state())) {
-      await load(loadingHTML())
-      await fill(getData())
-    }
+    await Promise.race([end, wait(1000)])
+    // Plus de 5 s pour une attente de 1 s : Scriptable était en arrière-plan
+    if (closed || Date.now() - t < 5000) continue
+    const old = Date.now() - filledAt > REFRESH_MIN * 60000
+    if (!old && ["visible", "hidden"].includes(await state(700))) continue
+    markReturn()
+    const fresh = getData() // demandés tout de suite, pendant que « Chargement » s'affiche
+    await load(loadingHTML())
+    state()
+    await fill(fresh)
   }
 }
 
